@@ -1,0 +1,638 @@
+//! The application: a small manager window plus one native window per open note.
+//!
+//! Each note is an egui *deferred* viewport, so every note window repaints independently and
+//! only when it receives input. Typing in one note never redraws the others. State is shared
+//! between windows through an `Arc<RwLock<..>>` because deferred viewport callbacks must be
+//! `Send + Sync + 'static`.
+
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::sync::{Arc, PoisonError, RwLock, RwLockWriteGuard};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Button, Color32, Context, FontFamily, Frame, Id, Key, KeyboardShortcut, Margin,
+    Modifiers, RichText, Sense, Stroke, Ui, ViewportBuilder, ViewportCommand, ViewportId,
+    WindowLevel,
+};
+
+use crate::editor::{self, COMMANDS, EditCommand};
+use crate::markup::MarkupTheme;
+use crate::note::{Note, NoteColor, NoteId, NoteStore, WindowRect};
+use crate::storage;
+use crate::theme::{self, AppTheme};
+
+/// Application id used for window grouping on Linux desktops.
+pub const APP_ID: &str = "sticky_notes";
+
+/// Delay between the first unsaved change and writing to disk.
+const SAVE_DELAY: Duration = Duration::from_millis(600);
+
+/// Allowed UI zoom factors.
+const ZOOM_RANGE: RangeInclusive<f32> = 0.5..=3.0;
+
+/// Shortcut creating a new note from any window.
+const NEW_NOTE: KeyboardShortcut = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+
+/// Inner size of a newly created note window.
+const DEFAULT_NOTE_SIZE: [f32; 2] = [300.0, 300.0];
+
+/// Smallest allowed note window.
+const MIN_NOTE_SIZE: [f32; 2] = [280.0, 140.0];
+
+/// Text color on the pastel note toolbar, dark for contrast in every theme.
+const TOOLBAR_TEXT: Color32 = Color32::from_gray(25);
+
+/// How strongly the note accent tints the note body.
+const BODY_TINT: f32 = 0.08;
+
+/// What the user did to a row in the manager list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    /// Open the note, or bring its window to the front.
+    Open(NoteId),
+    /// First click on delete: ask for confirmation.
+    ArmDelete(NoteId),
+    /// Confirmed delete.
+    Delete(NoteId),
+}
+
+/// State shared by the manager window and every note window.
+struct AppState {
+    store: NoteStore,
+    data_path: PathBuf,
+    /// When the oldest unsaved change happened.
+    dirty_since: Option<Instant>,
+    /// Last error to show in the manager window.
+    status: Option<String>,
+    bold_family: Option<FontFamily>,
+    markup: MarkupTheme,
+    /// Placement each open window was created with. Kept fixed while the window is open so
+    /// egui never fights the user by re-sending stale positions.
+    spawn_rects: HashMap<NoteId, Option<WindowRect>>,
+    /// Note awaiting delete confirmation.
+    pending_delete: Option<NoteId>,
+}
+
+/// The eframe application.
+pub struct StickyApp {
+    state: Arc<RwLock<AppState>>,
+}
+
+/// Lock shared state for writing.
+///
+/// A poisoned lock only means another window panicked mid-frame; the data is still valid plain
+/// text, so recover it instead of crashing every window.
+fn lock(state: &RwLock<AppState>) -> RwLockWriteGuard<'_, AppState> {
+    state.write().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Native window id of a note.
+fn note_viewport_id(id: NoteId) -> ViewportId {
+    ViewportId::from_hash_of(("sticky_note", id.get()))
+}
+
+/// Widget id of a note's editor.
+fn editor_id(id: NoteId) -> Id {
+    Id::unique(("note_editor", id.get()))
+}
+
+impl StickyApp {
+    /// Create the app, installing fonts, theme and zoom on the egui context.
+    ///
+    /// # Arguments
+    ///
+    /// * `cc` - eframe creation context
+    /// * `store` - Notes loaded from disk
+    /// * `data_path` - Where notes are saved
+    /// * `status` - A startup message to show (e.g. a recovered corrupt file)
+    #[must_use]
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        store: NoteStore,
+        data_path: PathBuf,
+        status: Option<String>,
+    ) -> Self {
+        let ctx = &cc.egui_ctx;
+        let bold_family = theme::install_fonts(ctx);
+        store.theme.apply(ctx);
+        ctx.set_zoom_factor(store.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()));
+        let markup = store.theme.markup_theme(bold_family.clone());
+        Self {
+            state: Arc::new(RwLock::new(AppState {
+                store,
+                data_path,
+                dirty_since: None,
+                status,
+                bold_family,
+                markup,
+                spawn_rects: HashMap::new(),
+                pending_delete: None,
+            })),
+        }
+    }
+}
+
+impl eframe::App for StickyApp {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let windows = {
+            let mut state = lock(&self.state);
+            state.handle_global_input(&ctx);
+            state.manager_ui(ui);
+            state.maybe_save(&ctx);
+            state.open_windows()
+        };
+        // The lock is released before spawning viewports: if egui ever has to embed them
+        // (backends without multi-window support), their callbacks run immediately and would
+        // otherwise deadlock on it.
+        for (id, builder) in windows {
+            let state = Arc::clone(&self.state);
+            ctx.show_viewport_deferred(note_viewport_id(id), builder, move |ui, _class| {
+                lock(&state).note_ui(ui, id);
+            });
+        }
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let mut state = lock(&self.state);
+        if state.dirty_since.is_some() {
+            state.save_now();
+        }
+    }
+}
+
+impl AppState {
+    /// Record that there are unsaved changes.
+    fn mark_dirty(&mut self) {
+        self.dirty_since.get_or_insert_with(Instant::now);
+    }
+
+    /// Write notes to disk, remembering any error for display.
+    fn save_now(&mut self) {
+        self.dirty_since = None;
+        self.status = storage::save(&self.data_path, &self.store)
+            .err()
+            .map(|error| format!("Could not save notes: {error}"));
+    }
+
+    /// Save once [`SAVE_DELAY`] has passed since the first unsaved change.
+    fn maybe_save(&mut self, ctx: &Context) {
+        let Some(since) = self.dirty_since else {
+            return;
+        };
+        let elapsed = since.elapsed();
+        if elapsed >= SAVE_DELAY {
+            self.save_now();
+            // Refresh titles in the manager list.
+            ctx.request_repaint_of(ViewportId::ROOT);
+        } else {
+            ctx.request_repaint_after(SAVE_DELAY - elapsed);
+        }
+    }
+
+    /// Handle input that works in every window: Ctrl+scroll zoom and Ctrl+N.
+    fn handle_global_input(&mut self, ctx: &Context) {
+        let (zoom_delta, new_note) =
+            ctx.input_mut(|input| (input.zoom_delta(), input.consume_shortcut(&NEW_NOTE)));
+        if (zoom_delta - 1.0).abs() > f32::EPSILON {
+            let zoom =
+                (ctx.zoom_factor() * zoom_delta).clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+            ctx.set_zoom_factor(zoom);
+        }
+        // Also catches egui's built-in Ctrl+Plus/Minus keyboard zoom.
+        let zoom = ctx.zoom_factor();
+        if (zoom - self.store.zoom).abs() > f32::EPSILON {
+            self.store.zoom = zoom;
+            self.mark_dirty();
+        }
+        if new_note {
+            self.store.create_note();
+            self.mark_dirty();
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+
+    /// Switch theme and repaint every window.
+    fn set_theme(&mut self, ctx: &Context, theme: AppTheme) {
+        self.store.theme = theme;
+        theme.apply(ctx);
+        self.markup = theme.markup_theme(self.bold_family.clone());
+        self.mark_dirty();
+        for id in self.spawn_rects.keys() {
+            ctx.request_repaint_of(note_viewport_id(*id));
+        }
+    }
+
+    /// Close a note window, deleting the note if it is empty.
+    fn close_note(&mut self, id: NoteId) {
+        self.spawn_rects.remove(&id);
+        if self
+            .store
+            .get(id)
+            .is_some_and(|note| note.text.trim().is_empty())
+        {
+            self.store.remove(id);
+        } else if let Some(note) = self.store.get_mut(id) {
+            note.open = false;
+        }
+        self.mark_dirty();
+    }
+
+    /// Builders for every open note window.
+    fn open_windows(&mut self) -> Vec<(NoteId, ViewportBuilder)> {
+        let Self {
+            store, spawn_rects, ..
+        } = self;
+        spawn_rects.retain(|id, _| store.get(*id).is_some_and(|note| note.open));
+        store
+            .notes
+            .iter()
+            .filter(|note| note.open)
+            .map(|note| {
+                let spawn = *spawn_rects.entry(note.id).or_insert(note.rect);
+                (note.id, note_builder(note, spawn))
+            })
+            .collect()
+    }
+
+    /// Draw the manager window listing all notes.
+    fn manager_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        egui::CentralPanel::default().show(ui, |ui| {
+            let mut theme = self.store.theme;
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    let new_note = ui.button("+ New note").on_hover_ui(|ui| {
+                        ui.label(format!("New note ({})", ctx.format_shortcut(&NEW_NOTE)));
+                    });
+                    if new_note.clicked() {
+                        self.store.create_note();
+                        self.mark_dirty();
+                    }
+                },
+                |ui| {
+                    egui::ComboBox::from_id_salt("theme")
+                        .selected_text(theme.label())
+                        .show_ui(ui, |ui| {
+                            for option in AppTheme::ALL {
+                                ui.selectable_value(&mut theme, option, option.label());
+                            }
+                        });
+                },
+            );
+            if theme != self.store.theme {
+                self.set_theme(&ctx, theme);
+            }
+            ui.separator();
+
+            if let Some(status) = &self.status {
+                ui.colored_label(ui.visuals().error_fg_color, status);
+            }
+            if self.store.notes.is_empty() {
+                ui.weak("No notes yet. Click \"+ New note\" or press Ctrl+N.");
+            }
+            let mut action = None;
+            egui::ScrollArea::vertical()
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    for note in &self.store.notes {
+                        action = note_row(ui, note, self.pending_delete).or(action);
+                    }
+                });
+            ui.weak("Ctrl+scroll to zoom");
+            if let Some(action) = action {
+                self.apply_row_action(&ctx, action);
+            }
+        });
+    }
+
+    /// Apply a click from the manager list.
+    fn apply_row_action(&mut self, ctx: &Context, action: RowAction) {
+        self.pending_delete = None;
+        match action {
+            RowAction::Open(id) => {
+                if let Some(note) = self.store.get_mut(id) {
+                    if note.open {
+                        ctx.send_viewport_cmd_to(note_viewport_id(id), ViewportCommand::Focus);
+                    } else {
+                        note.open = true;
+                        self.mark_dirty();
+                    }
+                }
+            }
+            RowAction::ArmDelete(id) => self.pending_delete = Some(id),
+            RowAction::Delete(id) => {
+                self.store.remove(id);
+                self.mark_dirty();
+            }
+        }
+    }
+
+    /// Draw the contents of one note window.
+    fn note_ui(&mut self, ui: &mut Ui, id: NoteId) {
+        let ctx = ui.ctx().clone();
+        self.handle_global_input(&ctx);
+        let (close_requested, minimized, focused, outer, inner) = ctx.input(|input| {
+            let viewport = input.viewport();
+            (
+                viewport.close_requested(),
+                viewport.minimized == Some(true),
+                viewport.focused == Some(true),
+                viewport.outer_rect,
+                viewport.inner_rect,
+            )
+        });
+        if close_requested {
+            self.close_note(id);
+            ctx.request_repaint_of(ViewportId::ROOT);
+            return;
+        }
+
+        let Self { store, markup, .. } = self;
+        let Some(note) = store.get_mut(id) else {
+            return;
+        };
+        let mut changed = false;
+        // Minimized windows report bogus positions on Windows, so only track visible ones.
+        if !minimized && let (Some(outer), Some(inner)) = (outer, inner) {
+            let rect = WindowRect {
+                x: outer.min.x,
+                y: outer.min.y,
+                width: inner.width(),
+                height: inner.height(),
+            };
+            if note.rect != Some(rect) {
+                note.rect = Some(rect);
+                changed = true;
+            }
+        }
+
+        let accent = note.color.accent();
+        let body_fill = ui.visuals().panel_fill.lerp_to_gamma(accent, BODY_TINT);
+        let command = egui::Panel::top("toolbar")
+            .frame(
+                Frame::new()
+                    .fill(accent)
+                    .inner_margin(Margin::symmetric(6, 4)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| toolbar(ui, note, &mut changed))
+            .inner;
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(body_fill).inner_margin(Margin::same(8)))
+            .show(ui, |ui| {
+                if editor::show(ui, editor_id(id), &mut note.text, markup, command) {
+                    changed = true;
+                    let title = note.title();
+                    let stale = ui.input(|input| input.viewport().title.as_deref() != Some(&title));
+                    if stale {
+                        ctx.send_viewport_cmd(ViewportCommand::Title(title.into_owned()));
+                    }
+                }
+            });
+        // Clicking anywhere in a focused note (or focusing its window) puts the caret in it.
+        if focused && ctx.memory(|memory| memory.focused().is_none()) {
+            ctx.memory_mut(|memory| memory.request_focus(editor_id(id)));
+        }
+
+        if changed {
+            self.mark_dirty();
+        }
+        self.maybe_save(&ctx);
+    }
+}
+
+/// Window builder for a note.
+fn note_builder(note: &Note, spawn: Option<WindowRect>) -> ViewportBuilder {
+    let builder = ViewportBuilder::default()
+        .with_title(note.title())
+        .with_app_id(APP_ID)
+        .with_min_inner_size(MIN_NOTE_SIZE)
+        .with_window_level(if note.always_on_top {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        });
+    match spawn {
+        Some(rect) => builder
+            .with_position([rect.x, rect.y])
+            .with_inner_size([rect.width, rect.height]),
+        None => builder.with_inner_size(DEFAULT_NOTE_SIZE),
+    }
+}
+
+/// Restyle `ui` for the pastel toolbar: dark text and subtle dark hover fills.
+fn style_toolbar(ui: &mut Ui) {
+    // Compact spacing so every button fits in the minimum note width.
+    ui.spacing_mut().item_spacing.x = 2.0;
+    ui.spacing_mut().button_padding.x = 5.0;
+    let visuals = ui.visuals_mut();
+    visuals.override_text_color = Some(TOOLBAR_TEXT);
+    visuals.selection.bg_fill = Color32::from_black_alpha(60);
+    let widgets = &mut visuals.widgets;
+    for (widget, fill) in [
+        (&mut widgets.inactive, Color32::TRANSPARENT),
+        (&mut widgets.hovered, Color32::from_black_alpha(30)),
+        (&mut widgets.active, Color32::from_black_alpha(60)),
+        (&mut widgets.open, Color32::from_black_alpha(60)),
+    ] {
+        widget.weak_bg_fill = fill;
+        widget.bg_fill = fill;
+        widget.bg_stroke = Stroke::NONE;
+    }
+}
+
+/// Draw the note toolbar.
+///
+/// # Returns
+///
+/// The formatting command clicked this frame, if any. Sets `changed` when color or pin changed.
+fn toolbar(ui: &mut Ui, note: &mut Note, changed: &mut bool) -> Option<EditCommand> {
+    style_toolbar(ui);
+    let ctx = ui.ctx().clone();
+    let (command, ()) = egui::Sides::new().show(
+        ui,
+        |ui| {
+            let mut command = None;
+            for spec in &COMMANDS {
+                let button = ui.button(spec.command.button_text()).on_hover_ui(|ui| {
+                    let shortcut = ctx.format_shortcut(&spec.shortcut);
+                    ui.label(format!("{} ({shortcut})", spec.description));
+                });
+                if button.clicked() {
+                    command = Some(spec.command);
+                }
+            }
+            command
+        },
+        |ui| {
+            let pin = ui.toggle_value(&mut note.always_on_top, "Pin");
+            *changed |= pin
+                .on_hover_text("Keep this note above other windows")
+                .changed();
+            ui.menu_button("Color", |ui| {
+                for color in NoteColor::ALL {
+                    let swatch = Button::new(RichText::new(color.label()).color(TOOLBAR_TEXT))
+                        .fill(color.accent());
+                    if ui.add(swatch).clicked() {
+                        note.color = color;
+                        *changed = true;
+                        ui.close();
+                    }
+                }
+            });
+        },
+    );
+    command
+}
+
+/// Draw one row of the manager list.
+///
+/// # Returns
+///
+/// The action the user triggered on this row, if any.
+fn note_row(ui: &mut Ui, note: &Note, pending_delete: Option<NoteId>) -> Option<RowAction> {
+    let confirming = pending_delete == Some(note.id);
+    let (open, delete) = egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            let (swatch, _) = ui.allocate_exact_size(egui::vec2(6.0, 18.0), Sense::hover());
+            ui.painter().rect_filled(swatch, 2.0, note.color.accent());
+            ui.add(Button::selectable(note.open, note.title()).truncate())
+                .clicked()
+        },
+        |ui| {
+            let label = if confirming {
+                RichText::new("Confirm").color(ui.visuals().error_fg_color)
+            } else {
+                RichText::new("Delete")
+            };
+            ui.small_button(label).clicked()
+        },
+    );
+    match (open, delete, confirming) {
+        (_, true, true) => Some(RowAction::Delete(note.id)),
+        (_, true, false) => Some(RowAction::ArmDelete(note.id)),
+        (true, false, _) => Some(RowAction::Open(note.id)),
+        (false, false, _) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state_with_notes(count: usize) -> AppState {
+        let mut store = NoteStore::default();
+        for _ in 0..count {
+            store.create_note();
+        }
+        AppState {
+            store,
+            data_path: PathBuf::new(),
+            dirty_since: None,
+            status: None,
+            bold_family: None,
+            markup: AppTheme::Dark.markup_theme(None),
+            spawn_rects: HashMap::new(),
+            pending_delete: None,
+        }
+    }
+
+    fn first_id(state: &AppState) -> NoteId {
+        state.store.notes[0].id
+    }
+
+    #[test]
+    fn closing_empty_note_deletes_it() {
+        let mut state = state_with_notes(1);
+        let id = first_id(&state);
+        state.close_note(id);
+        assert!(state.store.get(id).is_none());
+        assert!(state.dirty_since.is_some());
+    }
+
+    #[test]
+    fn closing_note_with_text_keeps_it_closed() {
+        let mut state = state_with_notes(1);
+        let id = first_id(&state);
+        state
+            .store
+            .get_mut(id)
+            .expect("exists")
+            .text
+            .push_str("keep");
+        state.close_note(id);
+        assert!(state.store.get(id).is_some_and(|note| !note.open));
+    }
+
+    #[test]
+    fn open_windows_lists_open_notes_and_pins_spawn_rect() {
+        let mut state = state_with_notes(2);
+        let id = first_id(&state);
+        state.store.notes[1].open = false;
+        assert_eq!(state.open_windows().len(), 1);
+
+        // Moving the window must not change the placement it was spawned with.
+        state.store.get_mut(id).expect("exists").rect = Some(WindowRect {
+            x: 1.0,
+            y: 2.0,
+            width: 3.0,
+            height: 4.0,
+        });
+        state.open_windows();
+        assert_eq!(state.spawn_rects.get(&id), Some(&None));
+    }
+
+    #[test]
+    fn delete_requires_confirmation() {
+        let mut state = state_with_notes(1);
+        let id = first_id(&state);
+        let ctx = Context::default();
+        state.apply_row_action(&ctx, RowAction::ArmDelete(id));
+        assert_eq!(state.pending_delete, Some(id));
+        state.apply_row_action(&ctx, RowAction::Delete(id));
+        assert!(state.store.notes.is_empty());
+        assert_eq!(state.pending_delete, None);
+    }
+
+    #[test]
+    fn reopening_closed_note_marks_it_open() {
+        let mut state = state_with_notes(1);
+        let id = first_id(&state);
+        state.store.notes[0].open = false;
+        state.apply_row_action(&Context::default(), RowAction::Open(id));
+        assert!(state.store.get(id).is_some_and(|note| note.open));
+    }
+
+    #[test]
+    fn save_now_writes_file_and_clears_dirty_flag() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut state = state_with_notes(1);
+        state.data_path = dir.path().join("notes.json");
+        state.mark_dirty();
+        state.save_now();
+        assert!(state.dirty_since.is_none());
+        assert!(state.status.is_none());
+        assert_eq!(storage::load(&state.data_path).expect("load"), state.store);
+    }
+
+    #[test]
+    fn note_builder_uses_saved_rect() {
+        let mut state = state_with_notes(1);
+        let rect = WindowRect {
+            x: 10.0,
+            y: 20.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        state.store.notes[0].always_on_top = true;
+        let builder = note_builder(&state.store.notes[0], Some(rect));
+        assert_eq!(builder.position, Some(egui::pos2(10.0, 20.0)));
+        assert_eq!(builder.inner_size, Some(egui::vec2(300.0, 200.0)));
+        assert_eq!(builder.window_level, Some(WindowLevel::AlwaysOnTop));
+    }
+}

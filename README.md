@@ -1,0 +1,123 @@
+# Sticky Notes
+
+A minimal, fast, memory-efficient sticky notes app written in Rust with
+[egui](https://github.com/emilk/egui). Each note is its own small native window with rich-text
+formatting, bulleted and numbered lists, colors, and an optional "always on top" pin.
+
+## Features
+
+- **Rich text**: bold, italic, underline, strikethrough, inline code, and headings.
+- **Lists**: bulleted and numbered lists with automatic continuation on Enter, nesting with
+  Tab / Shift+Tab, and automatic renumbering.
+- **One window per note**: each note window repaints independently and only on input, so idle
+  CPU usage is zero.
+- **Autosave**: changes are written to disk atomically about half a second after you type.
+- **Themes**: Dark (default), Light, Dark blue, and Gray.
+- **Zoom**: Ctrl+scroll wheel (or Ctrl+Plus / Ctrl+Minus) in any window.
+- **Portable mode**: keep the notes next to the executable (see below).
+
+## Usage
+
+The small **Sticky Notes** window lists all notes. Click a note to open it (or bring it to the
+front), use **+ New note** or **Ctrl+N** to create one, and pick a theme from the drop-down.
+Deleting a note from the list takes two clicks (Delete, then Confirm). If you close a note
+that has no text, it is deleted automatically.
+
+### Formatting
+
+Notes are stored as plain text using a small Markdown-like syntax. The markers are hidden
+except on the line containing the cursor, so notes read like rich text.
+
+| Format         | Shortcut         | Syntax              |
+|----------------|------------------|---------------------|
+| Bold           | Ctrl+B           | `**text**`          |
+| Italic         | Ctrl+I           | `*text*`            |
+| Underline      | Ctrl+U           | `__text__`          |
+| Strikethrough  | Ctrl+Shift+X     | `~~text~~`          |
+| Inline code    | Ctrl+E           | `` `text` ``        |
+| Bulleted list  | Ctrl+Shift+L     | start a line with `- ` or `* ` |
+| Numbered list  | Ctrl+Shift+O     | start a line with `1. ` |
+| Heading        |                  | `# `, `## `, `### ` |
+
+Each toolbar button toggles its format on the selection. With nothing selected, it inserts
+a marker pair and places the cursor between the markers.
+
+In a list:
+
+- **Enter** continues the list (numbers increase automatically).
+- **Enter** on an empty item outdents it, or ends the list at the top level.
+- **Tab** / **Shift+Tab** indent and outdent the selected items.
+
+## Where notes are stored
+
+| Mode     | Location                                                   |
+|----------|------------------------------------------------------------|
+| Windows  | `%APPDATA%\sticky_notes\notes.json`                        |
+| Linux    | `~/.local/share/sticky_notes/notes.json`                   |
+| Portable | `sticky_notes_data/notes.json` next to the executable      |
+
+Portable mode turns on automatically when a folder named `sticky_notes_data` exists next to
+the executable. If the notes file is ever corrupt, the app moves it to `notes.json.corrupt`
+and starts fresh instead of overwriting it.
+
+## Building
+
+Requires Rust 1.95 or newer.
+
+```sh
+cargo build --release
+```
+
+The binary is written to `target/release/sticky_notes` (or `sticky_notes.exe` on Windows).
+
+On Linux (x86-64 or ARM64), install the windowing and OpenGL development packages first,
+for example on Debian/Ubuntu:
+
+```sh
+sudo apt install libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+```
+
+For real bold text on Linux, install DejaVu, Noto, or Liberation fonts (most distributions
+include one). Without them, bold text is shown with a brighter color instead.
+
+### Portable package
+
+To make a portable copy, put the release binary in a folder together with an empty
+`sticky_notes_data` folder:
+
+```text
+sticky_notes/
+    sticky_notes.exe
+    sticky_notes_data/
+```
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+### Project layout
+
+| File              | Purpose                                                       |
+|-------------------|---------------------------------------------------------------|
+| `src/main.rs`     | Entry point: load notes, start the GUI                        |
+| `src/app.rs`      | Manager window, note windows, autosave                        |
+| `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
+| `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
+| `src/markup.rs`   | Markup parser and text layout                                 |
+| `src/note.rs`     | Note data model                                               |
+| `src/storage.rs`  | JSON load/save, data location                                 |
+| `src/theme.rs`    | Themes and system font loading                                |
+
+## Performance notes
+
+- Uses the lightweight OpenGL (`glow`) backend instead of `wgpu`, without accessibility or
+  system font discovery. The release binary is about 5 MB.
+- Parsing and styling are a single O(n) pass per frame, and frames only happen on input.
+  egui caches the styled text layout, so an unchanged note is never laid out again.
+- Most of the memory use is the GPU driver: about 70 MB with only the list window open, and
+  about 30 MB more per open note window, almost all of it the OpenGL driver. The app's own
+  data is a few megabytes.

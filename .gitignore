@@ -1,0 +1,4 @@
+/target
+/dist
+.env
+sticky_notes_data/
