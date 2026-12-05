@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Changed
+
+- Closing the list window now hides every window and keeps Tack running in the tray. Quit
+  from the tray menu to exit. Without a tray icon, closing still quits.
+
 ## [0.2.0] - 2026-12-04
 
 ### Added

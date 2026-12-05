@@ -108,6 +108,8 @@ struct AppState {
     export_parent: PathBuf,
     /// Text typed into the manager search box.
     search: String,
+    /// Set by the tray's Quit, so closing the list window exits instead of hiding it.
+    quitting: bool,
 }
 
 /// The eframe application.
@@ -193,6 +195,7 @@ impl TackApp {
                 spawn_rects: HashMap::new(),
                 pending_delete: None,
                 search: String::new(),
+                quitting: false,
             })),
             tray,
         })
@@ -200,19 +203,27 @@ impl TackApp {
 }
 
 impl eframe::App for TackApp {
-    /// Apply tray clicks. eframe calls this every frame, and also while every window is
-    /// hidden, when `ui` is not called: that is how "Show notes" brings them back.
+    /// Apply tray clicks, and turn closing the list window into hiding it. eframe calls this
+    /// every frame, and also while every window is hidden, when `ui` is not called: that is
+    /// how "Show notes" brings them back. Without a tray, closing the list window quits.
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
         let Some(tray) = &self.tray else {
             return;
         };
-        // `peekable` lets us skip locking the state on the many frames without tray clicks.
+        // In `logic`, `ctx.input` is the list window's (the root viewport's) input.
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        // `peekable` lets us skip locking the state on the many frames with nothing to do.
         let mut actions = tray.actions().peekable();
-        if actions.peek().is_some() {
-            let mut state = lock(&self.state);
-            for action in actions {
-                state.apply_tray_action(ctx, action);
-            }
+        if !close_requested && actions.peek().is_none() {
+            return;
+        }
+        let mut state = lock(&self.state);
+        // Actions first: a Quit queued in the same frame must let the close through.
+        for action in actions {
+            state.apply_tray_action(ctx, action);
+        }
+        if close_requested {
+            state.close_to_tray(ctx);
         }
     }
 
@@ -479,9 +490,23 @@ impl AppState {
             }
             TrayAction::ShowAll => self.set_windows_visible(ctx, true),
             TrayAction::HideAll => self.set_windows_visible(ctx, false),
-            // Closing the list window exits the app, saving first (see `on_exit`).
-            TrayAction::Quit => ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close),
+            // Closing the list window exits the app, saving first (see `on_exit`). The flag
+            // stops `close_to_tray` from turning this close into a hide.
+            TrayAction::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+            }
         }
+    }
+
+    /// Answer a request to close the list window while a tray icon exists: hide every window
+    /// and keep running in the tray, unless the close came from the tray's Quit.
+    fn close_to_tray(&self, ctx: &Context) {
+        if self.quitting {
+            return;
+        }
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::CancelClose);
+        self.set_windows_visible(ctx, false);
     }
 
     /// Show (and bring to the front) or hide the list window and every open note window.
@@ -754,6 +779,7 @@ mod tests {
             spawn_rects: HashMap::new(),
             pending_delete: None,
             search: String::new(),
+            quitting: false,
         }
     }
 
@@ -911,6 +937,39 @@ mod tests {
         let mut state = state_with_notes(0);
         let commands = tray_commands(&mut state, TrayAction::Quit);
         assert_eq!(commands[&ViewportId::ROOT], [ViewportCommand::Close]);
+        assert!(state.quitting);
+    }
+
+    /// The commands `close_to_tray` sends to each window.
+    fn close_commands(state: &AppState) -> HashMap<ViewportId, Vec<ViewportCommand>> {
+        let output = Context::default().run_logic(&egui::RawInput::default(), |ctx| {
+            state.close_to_tray(ctx);
+        });
+        output.viewport_commands.into_iter().collect()
+    }
+
+    #[test]
+    fn closing_the_list_window_hides_every_window() {
+        let mut state = state_with_notes(1);
+        state.open_windows();
+        let note = note_viewport_id(first_id(&state));
+
+        let commands = close_commands(&state);
+        assert_eq!(
+            commands[&ViewportId::ROOT],
+            [
+                ViewportCommand::CancelClose,
+                ViewportCommand::Visible(false)
+            ]
+        );
+        assert_eq!(commands[&note], [ViewportCommand::Visible(false)]);
+    }
+
+    #[test]
+    fn closing_after_tray_quit_exits() {
+        let mut state = state_with_notes(0);
+        state.quitting = true;
+        assert!(close_commands(&state).is_empty());
     }
 
     #[test]

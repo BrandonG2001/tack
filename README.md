@@ -35,9 +35,12 @@ the bottom) saves every note as a Markdown file in a new `Tack export` folder in
 Documents folder; underline becomes `<u>...</u>` since Markdown has no underline syntax.
 
 The **tray icon** menu has **New note**, **Show notes**, **Hide notes** and **Quit**; clicking
-the icon itself shows the notes again. Hidden notes stay open and come back where they were.
+the icon itself shows the notes again. Closing the list window hides every window and keeps
+Tack running in the tray; use **Quit** to exit. Hidden notes stay open and come back where
+they were.
 On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and most panels
-provide; on GNOME, install the AppIndicator extension. Without a tray, Tack works as before.
+provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
+quits, as before.
 
 ### Formatting
 
