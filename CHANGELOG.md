@@ -27,6 +27,11 @@ All notable changes to this project are documented here. The format is based on
   menu with its icon. CI builds them on every push.
 - **Start with computer** in an AppImage starts the AppImage file, not the temporary copy of
   the program it runs from.
+- **Check for updates** (off by default) in the list window: asks GitHub for the latest
+  release at start and once a day, and shows a **Download** link to its page when it is newer.
+  It uses the system's `curl` (or `wget`), so Tack carries no HTTPS library, and it never
+  downloads or installs anything. The setting is saved in the notes file, whose format is now
+  version 3 (see `docs/notes-format.md`); older Tack versions refuse a version 3 file.
 
 ### Changed
 

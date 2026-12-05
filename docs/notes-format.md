@@ -2,7 +2,7 @@
 
 This is the format of `notes.json`, the one file that holds every note and setting. It is
 frozen for Tack 1.x: every later 1.x version reads every file described here. The current
-format version is **2**.
+format version is **3**.
 
 ## Location
 
@@ -37,6 +37,7 @@ reading, and are not written back.
 | `theme`   | string  | `"Dark"`      | `"Dark"`, `"Light"`, `"DarkBlue"` or `"Gray"`              |
 | `zoom`    | number  | `1.0`         | UI zoom factor; clamped to 0.5 to 3.0 when applied         |
 | `sort`    | string  | `"LastEdited"`| List order: `"LastEdited"`, `"Title"`, `"Color"` or `"Created"` |
+| `check_updates` | boolean | `false` | Whether Tack looks for a newer release on GitHub once a day |
 | `next_id` | integer | `0`           | Id for the next new note; ids already in use are skipped   |
 | `notes`   | array   | `[]`          | The notes, in creation order                               |
 
@@ -73,10 +74,11 @@ after `trashed`, when Tack next starts.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "theme": "Dark",
   "zoom": 1.0,
   "sort": "LastEdited",
+  "check_updates": false,
   "next_id": 2,
   "notes": [
     {
@@ -112,9 +114,10 @@ after `trashed`, when Tack next starts.
 | 0       | Tack 0.1.0   | No `version` field                                           |
 | 1       | Tack 0.1.1, 0.2 | Added `version`                                           |
 | 2       | Tack 0.3     | Added `sort`, and `modified`, `starred` and `trashed` on notes |
+| 3       | Tack 1.0     | Added `check_updates`                                        |
 
 Reading an older version upgrades it in memory, and the next save writes the current version.
-Versions 0 and 1 need no conversion beyond that: every field added since has a default that
+Versions 0 to 2 need no conversion beyond that: every field added since has a default that
 keeps the old behavior.
 
 A file with a newer version than the running Tack understands is refused at startup with a

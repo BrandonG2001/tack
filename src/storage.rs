@@ -340,9 +340,15 @@ mod tests {
     }
 
     #[test]
-    fn version_2_fields_are_read() {
+    fn version_3_fields_are_read() {
+        assert!(load(&fixture(3)).expect("version 3 file").check_updates);
+    }
+
+    #[test]
+    fn version_2_fields_are_read_and_version_3_fields_default() {
         let store = load(&fixture(2)).expect("version 2 file");
 
+        assert!(!store.check_updates);
         assert_eq!(store.sort, crate::note::NoteSort::Title);
         let [planned, trashed, unedited] = &store.notes[..] else {
             panic!("expected 3 notes, found {}", store.notes.len());

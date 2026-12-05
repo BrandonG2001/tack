@@ -32,6 +32,7 @@ use crate::saver::Saver;
 use crate::storage;
 use crate::theme::{self, AppTheme};
 use crate::tray::{Tray, TrayAction};
+use crate::update::{CHECK_INTERVAL, GitHub, Release, ReleaseSource, UpdateChecker, Version};
 
 /// Application name shown in window titles.
 pub const APP_NAME: &str = "Tack";
@@ -183,6 +184,12 @@ struct AppState {
     windows_hidden: bool,
     /// Whether the list window was minimized to the tray.
     list_window: ListWindow,
+    /// Makes the source the update check asks: GitHub, or a stand-in in tests.
+    release_source: fn() -> Box<dyn ReleaseSource>,
+    /// Checks for updates in the background while the setting is on.
+    update_checker: Option<UpdateChecker>,
+    /// A newer release found by the update check.
+    available_update: Option<Release>,
 }
 
 /// The eframe application.
@@ -283,32 +290,38 @@ impl TackApp {
                 Status::Info(message) | Status::Error(message) => log.record(message),
             }
         }
+        let mut state = AppState {
+            store,
+            saver,
+            // `bool::then` gives `Some(Instant::now())` when true, `None` when false.
+            dirty_since: purged.then(Instant::now),
+            status: status.or(autostart_status).or(tray_status),
+            log,
+            export_parent,
+            bold_family,
+            markup,
+            spawn_rects: HashMap::new(),
+            confirming: None,
+            undo: None,
+            show_trash: false,
+            data_path,
+            backups: Vec::new(),
+            selected_backup: 0,
+            search: String::new(),
+            quitting: false,
+            autostart,
+            starts_with_computer,
+            windows_hidden: false,
+            list_window: ListWindow::Shown,
+            // A closure that captures nothing can be stored as a plain function pointer (`fn`).
+            release_source: || Box::new(GitHub),
+            update_checker: None,
+            available_update: None,
+        };
+        state.follow_update_setting(ctx);
         Ok(Self {
             hide_on_start: start_hidden && tray.is_some(),
-            state: Arc::new(RwLock::new(AppState {
-                store,
-                saver,
-                // `bool::then` gives `Some(Instant::now())` when true, `None` when false.
-                dirty_since: purged.then(Instant::now),
-                status: status.or(autostart_status).or(tray_status),
-                log,
-                export_parent,
-                bold_family,
-                markup,
-                spawn_rects: HashMap::new(),
-                confirming: None,
-                undo: None,
-                show_trash: false,
-                data_path,
-                backups: Vec::new(),
-                selected_backup: 0,
-                search: String::new(),
-                quitting: false,
-                autostart,
-                starts_with_computer,
-                windows_hidden: false,
-                list_window: ListWindow::Shown,
-            })),
+            state: Arc::new(RwLock::new(state)),
             tray,
         })
     }
@@ -602,10 +615,12 @@ impl AppState {
     /// Draw the manager window listing all notes.
     fn manager_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        self.take_update_result();
         // The footer is laid out first so the note list cannot push it out of the window.
         let has_notes = self.store.active().next().is_some();
         let has_autostart = self.autostart.is_some();
         let mut starts_with_computer = self.starts_with_computer;
+        let mut check_updates = self.store.check_updates;
         let show_trash = self.show_trash;
         let trash_label = format!("Trash ({})", self.store.trash_len());
         let (_, (export, toggle_trash)) = egui::Panel::bottom("manager_footer")
@@ -614,6 +629,11 @@ impl AppState {
                     ui.checkbox(&mut starts_with_computer, "Start with computer")
                         .on_hover_text("Start Tack in the tray when you sign in");
                 }
+                ui.checkbox(&mut check_updates, "Check for updates")
+                    .on_hover_text(
+                        "Once a day, ask GitHub whether a newer Tack is out. Nothing about you \
+                         or your notes is sent, and nothing is installed.",
+                    );
                 egui::Sides::new().show(
                     ui,
                     |ui| ui.weak("Ctrl+scroll to zoom"),
@@ -640,6 +660,11 @@ impl AppState {
         }
         if starts_with_computer != self.starts_with_computer {
             self.set_starts_with_computer(starts_with_computer);
+        }
+        if check_updates != self.store.check_updates {
+            self.store.check_updates = check_updates;
+            self.mark_dirty();
+            self.follow_update_setting(&ctx);
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut theme = self.store.theme;
@@ -695,6 +720,13 @@ impl AppState {
                     ui.colored_label(ui.visuals().error_fg_color, message);
                 }
                 None => {}
+            }
+            if let Some(release) = &self.available_update {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Tack {} is available.", release.version));
+                    ui.hyperlink_to("Download", &release.url)
+                        .on_hover_text("Open the release page in your browser");
+                });
             }
             let action = if self.show_trash {
                 self.trash_ui(ui)
@@ -826,8 +858,8 @@ impl AppState {
         }
     }
 
-    /// Replace every note with the backup at `index` in `backups`, keeping the current theme
-    /// and zoom, and report the outcome.
+    /// Replace every note with the backup at `index` in `backups`, keeping the current theme,
+    /// zoom and update setting, and report the outcome.
     fn restore_backup(&mut self, index: usize) {
         let Some(chosen) = self.backups.get(index) else {
             return;
@@ -837,6 +869,7 @@ impl AppState {
             Ok(mut store) => {
                 store.theme = self.store.theme;
                 store.zoom = self.store.zoom;
+                store.check_updates = self.store.check_updates;
                 let message = format!(
                     "Restored the backup from {}. The notes it replaced were saved as \
                      backups/notes-before-restore.json.",
@@ -910,6 +943,50 @@ impl AppState {
                     "Could not change the startup setting: {error}"
                 )));
             }
+        }
+    }
+
+    /// Start or stop the update check to match the saved setting.
+    fn follow_update_setting(&mut self, ctx: &Context) {
+        if !self.store.check_updates {
+            // Dropping the checker stops its thread.
+            self.update_checker = None;
+            self.available_update = None;
+            return;
+        }
+        if self.update_checker.is_some() {
+            return;
+        }
+        let repaint = ctx.clone();
+        let spawned = UpdateChecker::spawn(
+            (self.release_source)(),
+            Version::current(),
+            CHECK_INTERVAL,
+            move || repaint.request_repaint_of(ViewportId::ROOT),
+        );
+        match spawned {
+            Ok(checker) => self.update_checker = Some(checker),
+            Err(error) => self.set_status(Status::Error(format!(
+                "Could not start the update check: {error}"
+            ))),
+        }
+    }
+
+    /// Pick up the newest update check: remember a newer release, or log why it failed.
+    ///
+    /// A failed check is not shown: being offline is normal, and the next check is a day later.
+    fn take_update_result(&mut self) {
+        let Some(result) = self
+            .update_checker
+            .as_ref()
+            .and_then(UpdateChecker::latest_result)
+        else {
+            return;
+        };
+        match result {
+            // `None` when this build is the newest, which also clears an older find.
+            Ok(release) => self.available_update = release,
+            Err(error) => self.log.record(&format!("Update check failed: {error}")),
         }
     }
 
@@ -1364,6 +1441,21 @@ mod tests {
             starts_with_computer: false,
             windows_hidden: false,
             list_window: ListWindow::Shown,
+            release_source: || Box::new(NewRelease),
+            update_checker: None,
+            available_update: None,
+        }
+    }
+
+    /// Always answers that Tack 99.0.0 is out, so no test reaches the network.
+    struct NewRelease;
+
+    impl ReleaseSource for NewRelease {
+        fn latest_json(&mut self) -> Result<String, crate::update::UpdateError> {
+            Ok(String::from(
+                r#"{"tag_name":"v99.0.0",
+                   "html_url":"https://github.com/BrandonG2001/tack/releases/tag/v99.0.0"}"#,
+            ))
         }
     }
 
@@ -1790,6 +1882,38 @@ mod tests {
             let exe = autostart::current_exe().expect("exe");
             let autostart = state.autostart.as_ref().expect("set above");
             assert!(autostart.refresh(&exe).expect("read entry"));
+        }
+
+        #[test]
+        fn check_for_updates_shows_a_newer_release_until_turned_off() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+
+            harness.get_by_label("Check for updates").click();
+            harness.run();
+            assert!(harness.state().store.check_updates);
+            assert!(
+                harness.state().dirty_since.is_some(),
+                "the setting is saved"
+            );
+            // The check runs on its own thread; each frame looks for its result.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while harness.query_by_label("Download").is_none() {
+                assert!(Instant::now() < deadline, "no update shown");
+                harness.step();
+            }
+            assert!(
+                harness
+                    .query_by_label("Tack 99.0.0 is available.")
+                    .is_some()
+            );
+
+            harness.get_by_label("Check for updates").click();
+            harness.run();
+            let state = harness.state();
+            assert!(!state.store.check_updates);
+            assert!(state.update_checker.is_none() && state.available_update.is_none());
+            assert!(harness.query_by_label("Download").is_none());
         }
 
         #[test]

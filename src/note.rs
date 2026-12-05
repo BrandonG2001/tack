@@ -394,8 +394,9 @@ pub struct ListedNote<'a> {
 /// The format is specified in `docs/notes-format.md`. Raise this for any change to the fields,
 /// even an added one (an older build would drop it when saving), convert older files in
 /// [`NoteStore::upgrade_format`], and add a `tests/fixtures/notes_v<N>.json` for the new
-/// version. Version 2 added `modified`, `starred`, `trashed` and `sort`.
-pub const FORMAT_VERSION: u32 = 2;
+/// version. Version 2 added `modified`, `starred`, `trashed` and `sort`; version 3 added
+/// `check_updates`.
+pub const FORMAT_VERSION: u32 = 3;
 
 /// Everything that is persisted to disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -412,6 +413,9 @@ pub struct NoteStore {
     /// Order of the list window.
     #[serde(default)]
     pub sort: NoteSort,
+    /// Whether to look for a newer release on GitHub (off unless the user turns it on).
+    #[serde(default)]
+    pub check_updates: bool,
     /// Next id to hand out.
     #[serde(default)]
     next_id: u64,
@@ -432,6 +436,7 @@ impl Default for NoteStore {
             theme: AppTheme::default(),
             zoom: default_zoom(),
             sort: NoteSort::default(),
+            check_updates: false,
             next_id: 0,
             notes: Vec::new(),
         }
@@ -441,10 +446,10 @@ impl Default for NoteStore {
 impl NoteStore {
     /// Bring a store just read from disk up to [`FORMAT_VERSION`].
     ///
-    /// Versions 0 (files from before versioning) and 1 need no conversion: version 1 only
-    /// added the version number, and the fields added by version 2 default to "never edited",
-    /// "not starred", "not in the trash" and "last edited" order. So only the version number
-    /// changes.
+    /// Versions 0 (files from before versioning) to 2 need no conversion: version 1 only
+    /// added the version number, the fields added by version 2 default to "never edited",
+    /// "not starred", "not in the trash" and "last edited" order, and the one added by
+    /// version 3 to "no update check". So only the version number changes.
     ///
     /// # Errors
     ///

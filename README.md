@@ -77,6 +77,13 @@ when you sign in. On Windows this adds a `Tack` value under
 `~/.config/autostart/tack.desktop`. Running `tack --hidden` yourself does the same: it starts
 with every window hidden, unless there is no tray to bring them back from.
 
+Tick **Check for updates** (off until you turn it on) to have Tack ask GitHub for the latest
+release when it starts and once a day after. When there is a newer one, the list window shows
+it with a **Download** link to its release page; Tack never downloads or installs anything
+itself. The request is an ordinary HTTPS `GET` of a public page that carries nothing about you
+or your notes, made with the system's `curl` (or `wget` on Linux), so it follows the
+system's proxy settings. A failed check is only written to the log.
+
 ### Formatting
 
 Notes are stored as plain text using a small Markdown-like syntax. The markers are hidden
@@ -228,6 +235,7 @@ The installers can also be built locally after `cargo build --release`:
 | `src/storage.rs`  | JSON load/save, data location, single-instance lock           |
 | `src/theme.rs`    | Themes and system font loading                                |
 | `src/tray.rs`     | System tray icon and menu                                     |
+| `src/update.rs`   | Optional daily check for a newer release on GitHub            |
 
 ## Performance notes
 

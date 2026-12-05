@@ -17,3 +17,4 @@ pub mod saver;
 pub mod storage;
 pub mod theme;
 pub mod tray;
+pub mod update;
