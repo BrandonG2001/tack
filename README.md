@@ -16,6 +16,7 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
   CPU usage is zero.
 - **Autosave**: changes are written to disk atomically about half a second after you type, on a
   background thread so a slow disk never interrupts typing.
+- **Tray icon**: create a note, show or hide every window, or quit from the system tray.
 - **Themes**: Dark (default), Light, Dark blue, and Gray.
 - **Zoom**: Ctrl+scroll wheel (or Ctrl+Plus / Ctrl+Minus) in any window.
 - **Portable mode**: keep the notes next to the executable (see below).
@@ -32,6 +33,11 @@ that has no text, it is deleted automatically. **Gather** moves every open note 
 list window, which brings back notes left off-screen after unplugging a monitor. **Export** (at
 the bottom) saves every note as a Markdown file in a new `Tack export` folder in your
 Documents folder; underline becomes `<u>...</u>` since Markdown has no underline syntax.
+
+The **tray icon** menu has **New note**, **Show notes**, **Hide notes** and **Quit**; clicking
+the icon itself shows the notes again. Hidden notes stay open and come back where they were.
+On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and most panels
+provide; on GNOME, install the AppIndicator extension. Without a tray, Tack works as before.
 
 ### Formatting
 
@@ -157,6 +163,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/saver.rs`    | Background thread that writes the notes file                  |
 | `src/storage.rs`  | JSON load/save, data location, single-instance lock           |
 | `src/theme.rs`    | Themes and system font loading                                |
+| `src/tray.rs`     | System tray icon and menu                                     |
 
 ## Performance notes
 

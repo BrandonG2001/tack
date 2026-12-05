@@ -29,6 +29,9 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # Platform-specific data directory lookup (%APPDATA% on Windows, ~/.local/share on Linux).
 dirs = "7.0"
+# System tray icon. On Linux the `ksni` backend talks to the tray over D-Bus in pure Rust, so
+# neither GTK nor libappindicator is needed to build or run.
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 
 # Embeds the icon and version info into the Windows executable (build-time only).
 [target.'cfg(windows)'.build-dependencies]

@@ -24,6 +24,7 @@ use crate::note::{Note, NoteColor, NoteId, NoteStore, WindowRect};
 use crate::saver::Saver;
 use crate::storage;
 use crate::theme::{self, AppTheme};
+use crate::tray::{Tray, TrayAction};
 
 /// Application name shown in window titles.
 pub const APP_NAME: &str = "Tack";
@@ -112,6 +113,8 @@ struct AppState {
 /// The eframe application.
 pub struct TackApp {
     state: Arc<RwLock<AppState>>,
+    /// The system tray icon, if the desktop has a tray.
+    tray: Option<Tray>,
 }
 
 /// Lock shared state for writing.
@@ -162,22 +165,28 @@ impl TackApp {
         store.theme.apply(ctx);
         ctx.set_zoom_factor(store.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()));
         let markup = store.theme.markup_theme(bold_family.clone());
-        // A finished write may carry an error to show, so the manager window repaints after
-        // each one. `Context` is a cheap handle that may be used from any thread.
-        let repaint = ctx.clone();
         // Exports go to the user's documents, or next to the notes if there is no such folder.
         let export_parent = dirs::document_dir()
             .or_else(|| data_path.parent().map(Path::to_path_buf))
             .unwrap_or_default();
+        // A finished write may carry an error to show, so the manager window repaints after
+        // each one. `Context` is a cheap handle that may be used from any thread.
+        let repaint = ctx.clone();
         let saver = Saver::spawn(data_path, move || {
             repaint.request_repaint_of(ViewportId::ROOT)
         })?;
+        // The app works without a tray (e.g. a desktop with no tray area), so a failure is only
+        // reported, and only if there is no more important message.
+        let (tray, tray_status) = match Tray::new(ctx, &ICON) {
+            Ok(tray) => (Some(tray), None),
+            Err(error) => (None, Some(Status::Info(format!("No tray icon: {error}")))),
+        };
         Ok(Self {
             state: Arc::new(RwLock::new(AppState {
                 store,
                 saver,
                 dirty_since: None,
-                status: status.map(Status::Error),
+                status: status.map(Status::Error).or(tray_status),
                 export_parent,
                 bold_family,
                 markup,
@@ -185,11 +194,28 @@ impl TackApp {
                 pending_delete: None,
                 search: String::new(),
             })),
+            tray,
         })
     }
 }
 
 impl eframe::App for TackApp {
+    /// Apply tray clicks. eframe calls this every frame, and also while every window is
+    /// hidden, when `ui` is not called: that is how "Show notes" brings them back.
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        let Some(tray) = &self.tray else {
+            return;
+        };
+        // `peekable` lets us skip locking the state on the many frames without tray clicks.
+        let mut actions = tray.actions().peekable();
+        if actions.peek().is_some() {
+            let mut state = lock(&self.state);
+            for action in actions {
+                state.apply_tray_action(ctx, action);
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let windows = {
@@ -440,6 +466,34 @@ impl AppState {
                 Err(error) => Status::Error(format!("Could not export notes: {error}")),
             },
         );
+    }
+
+    /// Carry out an action chosen in the tray menu.
+    fn apply_tray_action(&mut self, ctx: &Context, action: TrayAction) {
+        match action {
+            TrayAction::NewNote => {
+                // The list window must be visible to open the new note's window.
+                self.set_windows_visible(ctx, true);
+                self.store.create_note();
+                self.mark_dirty();
+            }
+            TrayAction::ShowAll => self.set_windows_visible(ctx, true),
+            TrayAction::HideAll => self.set_windows_visible(ctx, false),
+            // Closing the list window exits the app, saving first (see `on_exit`).
+            TrayAction::Quit => ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close),
+        }
+    }
+
+    /// Show (and bring to the front) or hide the list window and every open note window.
+    fn set_windows_visible(&self, ctx: &Context, visible: bool) {
+        let notes = self.spawn_rects.keys().map(|&id| note_viewport_id(id));
+        for viewport in std::iter::once(ViewportId::ROOT).chain(notes) {
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Visible(visible));
+            if visible {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+            }
+        }
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
 
     /// Line up every open note next to the manager window.
@@ -811,6 +865,52 @@ mod tests {
         state.saver = Saver::spawn(dir.path().join("notes.json"), || {}).expect("saver");
         state.save_now();
         poll_until(&mut state, |state| state.status.is_none());
+    }
+
+    #[test]
+    fn tray_new_note_creates_a_note_and_saves_it() {
+        let mut state = state_with_notes(0);
+        state.apply_tray_action(&Context::default(), TrayAction::NewNote);
+        assert_eq!(state.store.notes.len(), 1);
+        assert!(state.dirty_since.is_some());
+    }
+
+    /// The commands `action` sends to each window, applied the way eframe does while every
+    /// window is hidden: through `run_logic`, with no frame drawn.
+    fn tray_commands(
+        state: &mut AppState,
+        action: TrayAction,
+    ) -> HashMap<ViewportId, Vec<ViewportCommand>> {
+        let output = Context::default().run_logic(&egui::RawInput::default(), |ctx| {
+            state.apply_tray_action(ctx, action);
+        });
+        output.viewport_commands.into_iter().collect()
+    }
+
+    #[test]
+    fn tray_hides_and_shows_every_window() {
+        let mut state = state_with_notes(1);
+        state.open_windows();
+        let note = note_viewport_id(first_id(&state));
+
+        let hidden = tray_commands(&mut state, TrayAction::HideAll);
+        for viewport in [ViewportId::ROOT, note] {
+            assert_eq!(hidden[&viewport], [ViewportCommand::Visible(false)]);
+        }
+        let shown = tray_commands(&mut state, TrayAction::ShowAll);
+        for viewport in [ViewportId::ROOT, note] {
+            assert_eq!(
+                shown[&viewport],
+                [ViewportCommand::Visible(true), ViewportCommand::Focus]
+            );
+        }
+    }
+
+    #[test]
+    fn tray_quit_closes_the_list_window() {
+        let mut state = state_with_notes(0);
+        let commands = tray_commands(&mut state, TrayAction::Quit);
+        assert_eq!(commands[&ViewportId::ROOT], [ViewportCommand::Close]);
     }
 
     #[test]
