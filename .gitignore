@@ -1,4 +1,5 @@
 /target
 /dist
 .env
+tack_data/
 sticky_notes_data/

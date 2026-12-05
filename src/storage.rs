@@ -1,26 +1,35 @@
-//! Loading and saving notes as JSON.
+//! Loading and saving notes as JSON, and the single-instance lock.
 //!
-//! Notes live in the platform data directory (`%APPDATA%\sticky_notes` on Windows,
-//! `~/.local/share/sticky_notes` on Linux). If a folder named [`PORTABLE_DIR`] exists next to
-//! the executable, notes are stored there instead, which makes the app fully portable
-//! (e.g. on a USB stick).
+//! Notes live in the platform data directory (`%APPDATA%\tack` on Windows,
+//! `~/.local/share/tack` on Linux). If a folder named [`PORTABLE_DIR`] exists next to the
+//! executable, notes are stored there instead, which makes the app fully portable (e.g. on a
+//! USB stick). Folders from before the app was renamed to Tack are adopted automatically.
 
-use std::fs;
-use std::io;
+use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
-use crate::note::NoteStore;
+use crate::note::{FORMAT_VERSION, NoteStore};
 
 /// Folder next to the executable that switches the app into portable mode.
-pub const PORTABLE_DIR: &str = "sticky_notes_data";
+pub const PORTABLE_DIR: &str = "tack_data";
 
 /// Folder created inside the platform data directory.
-const APP_DIR: &str = "sticky_notes";
+const APP_DIR: &str = "tack";
+
+/// Portable folder name used before the rename to Tack.
+const LEGACY_PORTABLE_DIR: &str = "sticky_notes_data";
+
+/// Data folder name used before the rename to Tack.
+const LEGACY_APP_DIR: &str = "sticky_notes";
 
 /// Name of the notes file.
 const FILE_NAME: &str = "notes.json";
+
+/// Name of the file locked while the app runs, next to the notes file.
+const LOCK_FILE_NAME: &str = "tack.lock";
 
 /// Errors that can occur while reading or writing the notes file.
 #[derive(Debug, Error)]
@@ -28,6 +37,9 @@ pub enum StorageError {
     /// The operating system reports no per-user data directory.
     #[error("could not determine a data directory for this user")]
     NoDataDir,
+    /// Another copy of the app already holds the lock on the data folder.
+    #[error("Tack is already running")]
+    AlreadyRunning,
     /// A filesystem operation failed.
     #[error("could not access {path}: {source}")]
     Io {
@@ -44,6 +56,26 @@ pub enum StorageError {
         /// Parse failure details.
         source: serde_json::Error,
     },
+    /// The notes file was written by a newer version of the app.
+    #[error(
+        "notes file {path} uses format version {found}; this build supports up to {FORMAT_VERSION}"
+    )]
+    UnsupportedVersion {
+        /// The notes file.
+        path: PathBuf,
+        /// Format version found in the file.
+        found: u32,
+    },
+}
+
+/// Proof that this process is the only running copy of the app.
+///
+/// The OS releases the lock when this value is dropped or the process exits, even after a crash.
+#[derive(Debug)]
+#[must_use = "the single-instance lock is released as soon as this value is dropped"]
+pub struct InstanceLock {
+    /// Held only to keep the lock alive.
+    _file: File,
 }
 
 /// Build a closure that wraps an [`io::Error`] with the path it relates to.
@@ -54,28 +86,113 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> StorageError + '_ {
     }
 }
 
+/// Create the parent directory of `path` if it is missing.
+///
+/// # Errors
+///
+/// Returns [`StorageError::Io`] if the directory cannot be created.
+fn create_parent(path: &Path) -> Result<(), StorageError> {
+    match path.parent() {
+        Some(dir) => fs::create_dir_all(dir).map_err(io_error(dir)),
+        None => Ok(()),
+    }
+}
+
+/// Move a folder from before the rename to Tack to its new name.
+///
+/// # Arguments
+///
+/// * `dir` - The folder the app uses now
+/// * `legacy` - The folder the app used before the rename
+///
+/// # Returns
+///
+/// `dir`, after moving `legacy` there when only the legacy folder exists. If that move fails,
+/// `legacy` is returned so existing notes stay reachable.
+fn adopt_legacy_dir(dir: PathBuf, legacy: PathBuf) -> PathBuf {
+    if dir.exists() || !legacy.is_dir() {
+        return dir;
+    }
+    match fs::rename(&legacy, &dir) {
+        Ok(()) => dir,
+        Err(_) => legacy,
+    }
+}
+
 /// Determine where the notes file lives.
 ///
 /// # Returns
 ///
-/// `<exe dir>/sticky_notes_data/notes.json` in portable mode, otherwise
-/// `<data dir>/sticky_notes/notes.json`.
+/// `<exe dir>/tack_data/notes.json` in portable mode, otherwise `<data dir>/tack/notes.json`.
 ///
 /// # Errors
 ///
 /// Returns [`StorageError::NoDataDir`] if not portable and no data directory exists.
 pub fn data_file_path() -> Result<PathBuf, StorageError> {
-    let portable = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join(PORTABLE_DIR)))
+    let exe = std::env::current_exe().ok();
+    data_file_in(exe.as_deref().and_then(Path::parent), dirs::data_dir())
+}
+
+/// Resolve the notes file from the executable's folder and the platform data directory.
+///
+/// Split out of [`data_file_path`] so tests can use temporary folders instead of real ones.
+///
+/// # Arguments
+///
+/// * `exe_dir` - Folder holding the executable, if known
+/// * `data_dir` - The platform's per-user data directory, if any
+///
+/// # Errors
+///
+/// Returns [`StorageError::NoDataDir`] if not portable and `data_dir` is `None`.
+fn data_file_in(
+    exe_dir: Option<&Path>,
+    data_dir: Option<PathBuf>,
+) -> Result<PathBuf, StorageError> {
+    let portable = exe_dir
+        .map(|parent| adopt_legacy_dir(parent.join(PORTABLE_DIR), parent.join(LEGACY_PORTABLE_DIR)))
         .filter(|dir| dir.is_dir());
     let dir = match portable {
         Some(dir) => dir,
-        None => dirs::data_dir()
-            .ok_or(StorageError::NoDataDir)?
-            .join(APP_DIR),
+        None => {
+            let data = data_dir.ok_or(StorageError::NoDataDir)?;
+            adopt_legacy_dir(data.join(APP_DIR), data.join(LEGACY_APP_DIR))
+        }
     };
     Ok(dir.join(FILE_NAME))
+}
+
+/// Make sure no other copy of the app uses the same notes file.
+///
+/// Two copies would each autosave their own view of the notes, and the last one to write would
+/// silently discard the other's changes.
+///
+/// # Arguments
+///
+/// * `data_path` - The notes file; the lock file is created next to it
+///
+/// # Returns
+///
+/// A lock that must be kept alive for as long as the app runs.
+///
+/// # Errors
+///
+/// Returns [`StorageError::AlreadyRunning`] if another copy holds the lock, and
+/// [`StorageError::Io`] if the lock file cannot be created or locked.
+pub fn lock_single_instance(data_path: &Path) -> Result<InstanceLock, StorageError> {
+    let path = data_path.with_file_name(LOCK_FILE_NAME);
+    create_parent(&path)?;
+    let file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(io_error(&path))?;
+    match file.try_lock() {
+        Ok(()) => Ok(InstanceLock { _file: file }),
+        Err(TryLockError::WouldBlock) => Err(StorageError::AlreadyRunning),
+        Err(TryLockError::Error(source)) => Err(StorageError::Io { path, source }),
+    }
 }
 
 /// Load notes from `path`.
@@ -86,36 +203,48 @@ pub fn data_file_path() -> Result<PathBuf, StorageError> {
 ///
 /// # Errors
 ///
-/// Returns [`StorageError::Io`] if the file cannot be read and [`StorageError::Corrupt`] if it
-/// cannot be parsed.
+/// Returns [`StorageError::Io`] if the file cannot be read, [`StorageError::Corrupt`] if it
+/// cannot be parsed, and [`StorageError::UnsupportedVersion`] if a newer app wrote it.
 pub fn load(path: &Path) -> Result<NoteStore, StorageError> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(NoteStore::default()),
         Err(error) => return Err(io_error(path)(error)),
     };
-    serde_json::from_slice(&bytes).map_err(|source| StorageError::Corrupt {
-        path: path.to_path_buf(),
-        source,
-    })
+    let mut store: NoteStore =
+        serde_json::from_slice(&bytes).map_err(|source| StorageError::Corrupt {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    store
+        .upgrade_format()
+        .map_err(|found| StorageError::UnsupportedVersion {
+            path: path.to_path_buf(),
+            found,
+        })?;
+    Ok(store)
 }
 
-/// Atomically save notes to `path`, creating parent directories as needed.
+/// Durably and atomically save notes to `path`, creating parent directories as needed.
 ///
-/// The data is written to a temporary file first and then renamed over the target, so a crash
-/// mid-write can never leave a truncated notes file.
+/// The data is written to a temporary file, flushed to the disk, and then renamed over the
+/// target, so neither a crash nor a power loss can leave a truncated notes file.
 ///
 /// # Errors
 ///
 /// Returns [`StorageError::Io`] if any filesystem operation fails.
 pub fn save(path: &Path, store: &NoteStore) -> Result<(), StorageError> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(io_error(dir))?;
-    }
+    create_parent(path)?;
     // Compact JSON: smallest file and fastest to write. Serializing plain data cannot fail.
     let bytes = serde_json::to_vec(store).expect("NoteStore always serializes to JSON");
     let temp = path.with_extension("json.tmp");
-    fs::write(&temp, bytes).map_err(io_error(&temp))?;
+    // The file is closed at the end of this block: Windows cannot rename an open file.
+    {
+        let mut file = File::create(&temp).map_err(io_error(&temp))?;
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(io_error(&temp))?;
+    }
     // `rename` replaces an existing file on both Windows and Unix.
     fs::rename(&temp, path).map_err(io_error(path))
 }
@@ -180,11 +309,83 @@ mod tests {
         let store = load(&path).expect("load");
         assert!((store.zoom - 1.0).abs() < f32::EPSILON);
         assert_eq!(store.notes.len(), 1);
+        let saved = serde_json::to_value(&store).expect("serialize");
+        assert_eq!(saved["version"], FORMAT_VERSION);
     }
 
     #[test]
-    fn data_path_ends_with_file_name() {
-        let path = data_file_path().expect("data dir available in tests");
-        assert!(path.ends_with(FILE_NAME));
+    fn newer_format_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(FILE_NAME);
+        let newer = FORMAT_VERSION + 1;
+        fs::write(&path, format!(r#"{{"version":{newer}}}"#)).expect("write");
+        assert!(matches!(
+            load(&path),
+            Err(StorageError::UnsupportedVersion { found, .. }) if found == newer
+        ));
+    }
+
+    #[test]
+    fn second_instance_is_refused_until_first_exits() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("nested").join(FILE_NAME);
+        let first = lock_single_instance(&path).expect("first lock");
+        assert!(matches!(
+            lock_single_instance(&path),
+            Err(StorageError::AlreadyRunning)
+        ));
+        drop(first);
+        let _second = lock_single_instance(&path).expect("lock is free again");
+    }
+
+    #[test]
+    fn legacy_dir_is_adopted_once() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let dir = root.path().join(APP_DIR);
+        let legacy = root.path().join(LEGACY_APP_DIR);
+
+        // Nothing to adopt.
+        assert_eq!(adopt_legacy_dir(dir.clone(), legacy.clone()), dir);
+        assert!(!dir.exists());
+
+        // Only the legacy folder exists: it is moved, notes included.
+        fs::create_dir(&legacy).expect("legacy dir");
+        fs::write(legacy.join(FILE_NAME), b"{}").expect("write");
+        assert_eq!(adopt_legacy_dir(dir.clone(), legacy.clone()), dir);
+        assert!(dir.join(FILE_NAME).exists());
+        assert!(!legacy.exists());
+
+        // Both exist: the current folder wins and the legacy one is left alone.
+        fs::create_dir(&legacy).expect("legacy dir");
+        assert_eq!(adopt_legacy_dir(dir.clone(), legacy.clone()), dir);
+        assert!(legacy.exists());
+    }
+
+    #[test]
+    fn data_dir_is_used_when_not_portable() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let exe_dir = root.path().join("bin");
+        let data_dir = root.path().join("data");
+        let path = data_file_in(Some(&exe_dir), Some(data_dir.clone())).expect("path");
+        assert_eq!(path, data_dir.join(APP_DIR).join(FILE_NAME));
+    }
+
+    #[test]
+    fn portable_dir_wins_and_legacy_portable_dir_is_adopted() {
+        let root = tempfile::tempdir().expect("temp dir");
+        let exe_dir = root.path();
+        fs::create_dir(exe_dir.join(LEGACY_PORTABLE_DIR)).expect("legacy portable dir");
+        let path = data_file_in(Some(exe_dir), None).expect("portable needs no data dir");
+        assert_eq!(path, exe_dir.join(PORTABLE_DIR).join(FILE_NAME));
+        assert!(!exe_dir.join(LEGACY_PORTABLE_DIR).exists());
+    }
+
+    #[test]
+    fn missing_data_dir_is_an_error() {
+        let root = tempfile::tempdir().expect("temp dir");
+        assert!(matches!(
+            data_file_in(Some(root.path()), None),
+            Err(StorageError::NoDataDir)
+        ));
     }
 }

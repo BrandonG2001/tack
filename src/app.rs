@@ -8,13 +8,13 @@
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Button, Color32, Context, FontFamily, Frame, Id, Key, KeyboardShortcut, Margin,
-    Modifiers, RichText, Sense, Stroke, Ui, ViewportBuilder, ViewportCommand, ViewportId,
-    WindowLevel,
+    self, Button, Color32, Context, FontFamily, Frame, IconData, Id, Key, KeyboardShortcut, Margin,
+    Modifiers, Pos2, RichText, Sense, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand,
+    ViewportId, WindowLevel,
 };
 
 use crate::editor::{self, COMMANDS, EditCommand};
@@ -23,8 +23,26 @@ use crate::note::{Note, NoteColor, NoteId, NoteStore, WindowRect};
 use crate::storage;
 use crate::theme::{self, AppTheme};
 
+/// Application name shown in window titles.
+pub const APP_NAME: &str = "Tack";
+
 /// Application id used for window grouping on Linux desktops.
-pub const APP_ID: &str = "sticky_notes";
+pub const APP_ID: &str = "tack";
+
+/// Window icon, decoded once on first use.
+///
+/// `LazyLock` is like a module-level value computed on first access (similar to a cached
+/// function in Python). Every window shares the same `Arc`, so egui sees an unchanged icon on
+/// each frame and never re-sends it to the OS.
+static ICON: LazyLock<Arc<IconData>> = LazyLock::new(|| {
+    Arc::new(
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+            .expect("the bundled icon is a valid PNG"),
+    )
+});
+
+/// Offset between windows lined up by "Gather", in points.
+const GATHER_STEP: Vec2 = Vec2::splat(28.0);
 
 /// Delay between the first unsaved change and writing to disk.
 const SAVE_DELAY: Duration = Duration::from_millis(600);
@@ -76,7 +94,7 @@ struct AppState {
 }
 
 /// The eframe application.
-pub struct StickyApp {
+pub struct TackApp {
     state: Arc<RwLock<AppState>>,
 }
 
@@ -88,9 +106,15 @@ fn lock(state: &RwLock<AppState>) -> RwLockWriteGuard<'_, AppState> {
     state.write().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The app icon, shared by every window.
+#[must_use]
+pub fn app_icon() -> Arc<IconData> {
+    Arc::clone(&ICON)
+}
+
 /// Native window id of a note.
 fn note_viewport_id(id: NoteId) -> ViewportId {
-    ViewportId::from_hash_of(("sticky_note", id.get()))
+    ViewportId::from_hash_of(("tack_note", id.get()))
 }
 
 /// Widget id of a note's editor.
@@ -98,7 +122,7 @@ fn editor_id(id: NoteId) -> Id {
     Id::unique(("note_editor", id.get()))
 }
 
-impl StickyApp {
+impl TackApp {
     /// Create the app, installing fonts, theme and zoom on the egui context.
     ///
     /// # Arguments
@@ -134,7 +158,7 @@ impl StickyApp {
     }
 }
 
-impl eframe::App for StickyApp {
+impl eframe::App for TackApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let windows = {
@@ -262,18 +286,21 @@ impl AppState {
         let ctx = ui.ctx().clone();
         egui::CentralPanel::default().show(ui, |ui| {
             let mut theme = self.store.theme;
-            egui::Sides::new().show(
+            // Both closures borrow `self`, so they only report clicks; the actions run after.
+            let (new_note, gather) = egui::Sides::new().show(
                 ui,
                 |ui| {
-                    let new_note = ui.button("+ New note").on_hover_ui(|ui| {
-                        ui.label(format!("New note ({})", ctx.format_shortcut(&NEW_NOTE)));
-                    });
-                    if new_note.clicked() {
-                        self.store.create_note();
-                        self.mark_dirty();
-                    }
+                    ui.button("+ New note")
+                        .on_hover_ui(|ui| {
+                            ui.label(format!("New note ({})", ctx.format_shortcut(&NEW_NOTE)));
+                        })
+                        .clicked()
                 },
                 |ui| {
+                    let gather = ui
+                        .button("Gather")
+                        .on_hover_text("Move all open notes next to this window")
+                        .clicked();
                     egui::ComboBox::from_id_salt("theme")
                         .selected_text(theme.label())
                         .show_ui(ui, |ui| {
@@ -281,8 +308,16 @@ impl AppState {
                                 ui.selectable_value(&mut theme, option, option.label());
                             }
                         });
+                    gather
                 },
             );
+            if new_note {
+                self.store.create_note();
+                self.mark_dirty();
+            }
+            if gather {
+                self.gather_notes(&ctx);
+            }
             if theme != self.store.theme {
                 self.set_theme(&ctx, theme);
             }
@@ -307,6 +342,24 @@ impl AppState {
                 self.apply_row_action(&ctx, action);
             }
         });
+    }
+
+    /// Line up every open note next to the manager window.
+    ///
+    /// Recovers notes whose saved position is off-screen, e.g. after a monitor was unplugged.
+    /// egui cannot list monitor positions, so the manager window, which is visible by
+    /// definition when this is clicked, is the reference point.
+    fn gather_notes(&self, ctx: &Context) {
+        let origin = ctx
+            .input(|input| input.viewport().outer_rect)
+            .map_or(Pos2::ZERO, |rect| rect.min);
+        let open_notes = self.store.notes.iter().filter(|note| note.open);
+        for (index, note) in open_notes.enumerate() {
+            let viewport = note_viewport_id(note.id);
+            let position = gather_position(origin, index);
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::OuterPosition(position));
+            ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
+        }
     }
 
     /// Apply a click from the manager list.
@@ -405,11 +458,18 @@ impl AppState {
     }
 }
 
+/// Where "Gather" puts the note at `index`: a diagonal cascade starting just past `origin`.
+fn gather_position(origin: Pos2, index: usize) -> Pos2 {
+    // `as f32` converts the counter to a float; note counts are far below f32's exact range.
+    origin + GATHER_STEP * (index + 1) as f32
+}
+
 /// Window builder for a note.
 fn note_builder(note: &Note, spawn: Option<WindowRect>) -> ViewportBuilder {
     let builder = ViewportBuilder::default()
         .with_title(note.title())
         .with_app_id(APP_ID)
+        .with_icon(app_icon())
         .with_min_inner_size(MIN_NOTE_SIZE)
         .with_window_level(if note.always_on_top {
             WindowLevel::AlwaysOnTop
@@ -618,6 +678,20 @@ mod tests {
         assert!(state.dirty_since.is_none());
         assert!(state.status.is_none());
         assert_eq!(storage::load(&state.data_path).expect("load"), state.store);
+    }
+
+    #[test]
+    fn gather_positions_cascade_from_origin() {
+        let origin = egui::pos2(100.0, 50.0);
+        assert_eq!(gather_position(origin, 0), origin + GATHER_STEP);
+        assert_eq!(gather_position(origin, 2), origin + GATHER_STEP * 3.0);
+    }
+
+    #[test]
+    fn icon_is_decoded_once_and_shared() {
+        let icon = app_icon();
+        assert!(icon.width > 0 && icon.height > 0);
+        assert!(Arc::ptr_eq(&icon, &app_icon()));
     }
 
     #[test]

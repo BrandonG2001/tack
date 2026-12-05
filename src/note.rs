@@ -152,9 +152,18 @@ impl Note {
     }
 }
 
+/// Version of the notes file format written by this build.
+///
+/// Bump it whenever the format changes in a way older builds cannot read, and convert older
+/// files in [`NoteStore::upgrade_format`].
+pub const FORMAT_VERSION: u32 = 1;
+
 /// Everything that is persisted to disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoteStore {
+    /// Format version; files from before versioning have none and read as 0.
+    #[serde(default)]
+    version: u32,
     /// Selected UI theme.
     #[serde(default)]
     pub theme: AppTheme,
@@ -177,6 +186,7 @@ const fn default_zoom() -> f32 {
 impl Default for NoteStore {
     fn default() -> Self {
         Self {
+            version: FORMAT_VERSION,
             theme: AppTheme::default(),
             zoom: default_zoom(),
             next_id: 0,
@@ -186,6 +196,23 @@ impl Default for NoteStore {
 }
 
 impl NoteStore {
+    /// Bring a store just read from disk up to [`FORMAT_VERSION`].
+    ///
+    /// Version 0 (files from before versioning) has the same layout as version 1, so only the
+    /// version number changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the version found if it is newer than this build understands. Saving such a
+    /// store would silently drop the newer fields, so it must not be used.
+    pub const fn upgrade_format(&mut self) -> Result<(), u32> {
+        if self.version > FORMAT_VERSION {
+            return Err(self.version);
+        }
+        self.version = FORMAT_VERSION;
+        Ok(())
+    }
+
     /// Create a new, open, empty note.
     ///
     /// # Returns
@@ -296,6 +323,19 @@ mod tests {
         store.next_id = 0;
         let id = store.create_note();
         assert_eq!(id.get(), 1);
+    }
+
+    #[test]
+    fn upgrade_format_stamps_old_and_refuses_newer() {
+        let mut store = NoteStore {
+            version: 0,
+            ..NoteStore::default()
+        };
+        assert_eq!(store.upgrade_format(), Ok(()));
+        assert_eq!(store.version, FORMAT_VERSION);
+
+        store.version = FORMAT_VERSION + 1;
+        assert_eq!(store.upgrade_format(), Err(FORMAT_VERSION + 1));
     }
 
     #[test]

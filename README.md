@@ -1,4 +1,6 @@
-# Sticky Notes
+# Tack
+
+<img src="assets/icon.png" alt="Tack icon" width="96" align="right">
 
 A minimal, fast, memory-efficient sticky notes app written in Rust with
 [egui](https://github.com/emilk/egui). Each note is its own small native window with rich-text
@@ -15,13 +17,16 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 - **Themes**: Dark (default), Light, Dark blue, and Gray.
 - **Zoom**: Ctrl+scroll wheel (or Ctrl+Plus / Ctrl+Minus) in any window.
 - **Portable mode**: keep the notes next to the executable (see below).
+- **Safe storage**: saves are flushed to disk before replacing the notes file, and only one
+  copy of the app can run at a time, so two copies never overwrite each other's notes.
 
 ## Usage
 
-The small **Sticky Notes** window lists all notes. Click a note to open it (or bring it to the
+The small **Tack** window lists all notes. Click a note to open it (or bring it to the
 front), use **+ New note** or **Ctrl+N** to create one, and pick a theme from the drop-down.
 Deleting a note from the list takes two clicks (Delete, then Confirm). If you close a note
-that has no text, it is deleted automatically.
+that has no text, it is deleted automatically. **Gather** moves every open note next to the
+list window, which brings back notes left off-screen after unplugging a monitor.
 
 ### Formatting
 
@@ -52,12 +57,13 @@ In a list:
 
 | Mode     | Location                                                   |
 |----------|------------------------------------------------------------|
-| Windows  | `%APPDATA%\sticky_notes\notes.json`                        |
-| Linux    | `~/.local/share/sticky_notes/notes.json`                   |
-| Portable | `sticky_notes_data/notes.json` next to the executable      |
+| Windows  | `%APPDATA%\tack\notes.json`                                |
+| Linux    | `~/.local/share/tack/notes.json`                           |
+| Portable | `tack_data/notes.json` next to the executable              |
 
-Portable mode turns on automatically when a folder named `sticky_notes_data` exists next to
-the executable. If the notes file is ever corrupt, the app moves it to `notes.json.corrupt`
+Portable mode turns on automatically when a folder named `tack_data` exists next to the
+executable. Folders from before the rename to Tack (`sticky_notes`, `sticky_notes_data`) are
+moved to the new names automatically on first start. If the notes file is ever corrupt, the app moves it to `notes.json.corrupt`
 and starts fresh instead of overwriting it.
 
 ## Building
@@ -68,7 +74,7 @@ Requires Rust 1.95 or newer.
 cargo build --release
 ```
 
-The binary is written to `target/release/sticky_notes` (or `sticky_notes.exe` on Windows).
+The binary is written to `target/release/tack` (or `tack.exe` on Windows, with the icon embedded).
 
 On Linux (x86-64 or ARM64), install the windowing and OpenGL development packages first,
 for example on Debian/Ubuntu:
@@ -83,12 +89,12 @@ include one). Without them, bold text is shown with a brighter color instead.
 ### Portable package
 
 To make a portable copy, put the release binary in a folder together with an empty
-`sticky_notes_data` folder:
+`tack_data` folder:
 
 ```text
-sticky_notes/
-    sticky_notes.exe
-    sticky_notes_data/
+tack/
+    tack.exe
+    tack_data/
 ```
 
 ## Development
@@ -103,13 +109,14 @@ cargo fmt --check
 
 | File              | Purpose                                                       |
 |-------------------|---------------------------------------------------------------|
-| `src/main.rs`     | Entry point: load notes, start the GUI                        |
+| `src/main.rs`     | Entry point: lock, load notes, start the GUI, startup errors  |
+| `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
 | `src/markup.rs`   | Markup parser and text layout                                 |
 | `src/note.rs`     | Note data model                                               |
-| `src/storage.rs`  | JSON load/save, data location                                 |
+| `src/storage.rs`  | JSON load/save, data location, single-instance lock           |
 | `src/theme.rs`    | Themes and system font loading                                |
 
 ## Performance notes
@@ -121,3 +128,8 @@ cargo fmt --check
 - Most of the memory use is the GPU driver: about 70 MB with only the list window open, and
   about 30 MB more per open note window, almost all of it the OpenGL driver. The app's own
   data is a few megabytes.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.

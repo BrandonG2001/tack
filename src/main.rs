@@ -1,4 +1,4 @@
-//! Sticky Notes: a minimal, fast, memory-efficient sticky notes app with rich-text formatting.
+//! Tack: a minimal, fast, memory-efficient sticky notes app with rich-text formatting.
 
 // Release builds on Windows are GUI apps: do not open a console window next to them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -11,10 +11,12 @@ mod note;
 mod storage;
 mod theme;
 
-use anyhow::{Context as _, anyhow};
-use eframe::egui::ViewportBuilder;
+use std::path::Path;
 
-use crate::app::{APP_ID, StickyApp};
+use anyhow::{Context as _, anyhow};
+use eframe::egui::{self, ViewportBuilder};
+
+use crate::app::{APP_ID, APP_NAME, TackApp, app_icon};
 use crate::note::NoteStore;
 use crate::storage::StorageError;
 
@@ -23,40 +25,82 @@ use crate::storage::StorageError;
 /// # Returns
 ///
 /// The notes plus an optional message to show the user.
-fn load_notes(path: &std::path::Path) -> (NoteStore, Option<String>) {
+///
+/// # Errors
+///
+/// Returns any error other than a corrupt file. Starting with an empty store in that case
+/// would let the next autosave overwrite notes that are still on disk.
+fn load_notes(path: &Path) -> Result<(NoteStore, Option<String>), StorageError> {
     match storage::load(path) {
-        Ok(store) => (store, None),
+        Ok(store) => Ok((store, None)),
         Err(error @ StorageError::Corrupt { .. }) => {
             let message = match storage::back_up_corrupt(path) {
                 Ok(backup) => format!("{error}. It was moved to {}.", backup.display()),
                 Err(backup_error) => format!("{error}. Backup failed: {backup_error}"),
             };
-            (NoteStore::default(), Some(message))
+            Ok((NoteStore::default(), Some(message)))
         }
-        Err(error) => (NoteStore::default(), Some(error.to_string())),
+        Err(error) => Err(error),
     }
 }
 
-fn main() -> anyhow::Result<()> {
-    let data_path = storage::data_file_path().context("locating the notes file")?;
-    let (store, status) = load_notes(&data_path);
-
-    let options = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Sticky Notes")
+/// Native options shared by every window the app opens at startup.
+fn native_options(viewport: ViewportBuilder) -> eframe::NativeOptions {
+    eframe::NativeOptions {
+        viewport: viewport
+            .with_title(APP_NAME)
             .with_app_id(APP_ID)
-            .with_inner_size([300.0, 380.0])
-            .with_min_inner_size([240.0, 200.0]),
+            .with_icon(app_icon()),
         renderer: eframe::Renderer::Glow,
         ..eframe::NativeOptions::default()
-    };
+    }
+}
+
+/// Lock the data folder, load the notes and run the GUI until it is closed.
+///
+/// # Errors
+///
+/// Returns an error if another copy is running, the notes cannot be read, or the GUI fails.
+fn run() -> anyhow::Result<()> {
+    let data_path = storage::data_file_path().context("locating the notes file")?;
+    // `_instance` is held until `run` returns; the leading underscore only silences the unused
+    // variable lint. A bare `_` would drop (and unlock) it immediately.
+    let _instance = storage::lock_single_instance(&data_path)?;
+    let (store, status) = load_notes(&data_path)?;
+
+    let viewport = ViewportBuilder::default()
+        .with_inner_size([300.0, 380.0])
+        .with_min_inner_size([300.0, 200.0]);
     eframe::run_native(
-        "Sticky Notes",
-        options,
-        Box::new(move |cc| Ok(Box::new(StickyApp::new(cc, store, data_path, status)))),
+        APP_NAME,
+        native_options(viewport),
+        Box::new(move |cc| Ok(Box::new(TackApp::new(cc, store, data_path, status)))),
     )
     // eframe's error type is not `Send + Sync`, so convert it to text for `anyhow`.
     .map_err(|error| anyhow!("failed to start the GUI: {error}"))
+}
+
+/// Show `message` in a small window, since release builds on Windows have no console.
+fn show_error(message: String) {
+    let viewport = ViewportBuilder::default()
+        .with_inner_size([380.0, 120.0])
+        .with_resizable(false);
+    // Nothing more can be done if even this window fails to open; the error is still returned
+    // from `main` and printed to stderr.
+    let _ = eframe::run_ui_native(APP_NAME, native_options(viewport), move |ui, _frame| {
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.label(&message);
+            ui.add_space(8.0);
+            if ui.button("OK").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+    });
+}
+
+fn main() -> anyhow::Result<()> {
+    // `{:#}` prints the whole error chain on one line, e.g. "locating the notes file: ...".
+    run().inspect_err(|error| show_error(format!("{error:#}")))
 }
 
 #[cfg(test)]
@@ -68,7 +112,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("notes.json");
         std::fs::write(&path, b"garbage").expect("write");
-        let (store, status) = load_notes(&path);
+        let (store, status) = load_notes(&path).expect("corrupt files are recoverable");
         assert_eq!(store, NoteStore::default());
         assert!(status.is_some_and(|message| message.contains("moved")));
     }
@@ -76,8 +120,17 @@ mod tests {
     #[test]
     fn missing_notes_load_silently() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let (store, status) = load_notes(&dir.path().join("notes.json"));
+        let (store, status) = load_notes(&dir.path().join("notes.json")).expect("load");
         assert!(store.notes.is_empty());
         assert!(status.is_none());
+    }
+
+    #[test]
+    fn unreadable_notes_stop_startup() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // A directory where the file should be cannot be read as a file.
+        let path = dir.path().join("notes.json");
+        std::fs::create_dir(&path).expect("dir");
+        assert!(matches!(load_notes(&path), Err(StorageError::Io { .. })));
     }
 }
