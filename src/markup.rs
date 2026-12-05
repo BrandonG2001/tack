@@ -77,8 +77,10 @@ impl ListPrefix {
 ///
 /// # Examples
 ///
-/// ```ignore
-/// let prefix = parse_list_prefix("  3. milk").unwrap();
+/// ```
+/// use tack::markup::{ListKind, parse_list_prefix};
+///
+/// let prefix = parse_list_prefix("  3. milk").expect("a numbered item");
 /// assert_eq!(prefix.kind, ListKind::Numbered(3));
 /// assert_eq!(prefix.content_start(), 5);
 /// ```

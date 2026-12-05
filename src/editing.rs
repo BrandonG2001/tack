@@ -203,7 +203,10 @@ fn exclude_inner_markers(text: &str, segment: Range<usize>, style: InlineStyle) 
 ///
 /// # Examples
 ///
-/// ```ignore
+/// ```
+/// use tack::editing::{Selection, toggle_inline};
+/// use tack::markup::InlineStyle;
+///
 /// let mut text = String::from("hello world");
 /// let selection = toggle_inline(&mut text, Selection::new(0, 5), InlineStyle::Bold);
 /// assert_eq!(text, "**hello** world");

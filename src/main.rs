@@ -3,22 +3,14 @@
 // Release builds on Windows are GUI apps: do not open a console window next to them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod editing;
-mod editor;
-mod markup;
-mod note;
-mod storage;
-mod theme;
-
 use std::path::Path;
 
 use anyhow::{Context as _, anyhow};
 use eframe::egui::{self, ViewportBuilder};
-
-use crate::app::{APP_ID, APP_NAME, TackApp, app_icon};
-use crate::note::NoteStore;
-use crate::storage::StorageError;
+// The binary is its own crate, so it reaches the library by the package name `tack`.
+use tack::app::{APP_ID, APP_NAME, TackApp, app_icon};
+use tack::note::NoteStore;
+use tack::storage::{self, StorageError};
 
 /// Load notes, recovering from a corrupt file by moving it aside.
 ///
