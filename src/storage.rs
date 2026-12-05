@@ -79,7 +79,7 @@ pub struct InstanceLock {
 }
 
 /// Build a closure that wraps an [`io::Error`] with the path it relates to.
-fn io_error(path: &Path) -> impl FnOnce(io::Error) -> StorageError + '_ {
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(io::Error) -> StorageError + '_ {
     move |source| StorageError::Io {
         path: path.to_path_buf(),
         source,

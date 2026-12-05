@@ -56,6 +56,12 @@ impl Timestamp {
         Self(seconds)
     }
 
+    /// Seconds since the epoch.
+    #[must_use]
+    pub const fn secs(self) -> u64 {
+        self.0
+    }
+
     /// How long before `now` this moment was, in words.
     ///
     /// # Examples

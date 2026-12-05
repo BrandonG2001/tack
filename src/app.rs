@@ -18,6 +18,7 @@ use eframe::egui::{
 };
 
 use crate::autostart::{self, Autostart};
+use crate::backup::{self, Backup};
 use crate::editor::{self, COMMANDS, EditCommand};
 use crate::export;
 use crate::markup::MarkupTheme;
@@ -88,6 +89,9 @@ enum ListAction {
     Delete(NoteId),
     /// Delete every trashed note for good: the first click asks for confirmation.
     EmptyTrash,
+    /// Replace every note with the daily backup at this index: the first click asks for
+    /// confirmation.
+    RestoreBackup(usize),
     /// Switch between the notes and the trash.
     ShowTrash(bool),
 }
@@ -99,6 +103,8 @@ enum Confirm {
     Delete(NoteId),
     /// Empty the trash.
     EmptyTrash,
+    /// Restore the backup at this index.
+    RestoreBackup(usize),
 }
 
 /// The note most recently moved to the trash, for Undo.
@@ -138,6 +144,12 @@ struct AppState {
     undo: Option<TrashedNote>,
     /// Whether the list window shows the trash instead of the notes.
     show_trash: bool,
+    /// The notes file, whose backups the trash view offers to restore.
+    data_path: PathBuf,
+    /// Daily backups, newest first, read when the trash view opens.
+    backups: Vec<Backup>,
+    /// Index into `backups` of the one picked for restoring.
+    selected_backup: usize,
     /// Folder in which Markdown exports are created.
     export_parent: PathBuf,
     /// Text typed into the manager search box.
@@ -219,7 +231,7 @@ impl TackApp {
         // A finished write may carry an error to show, so the manager window repaints after
         // each one. `Context` is a cheap handle that may be used from any thread.
         let repaint = ctx.clone();
-        let saver = Saver::spawn(data_path, move || {
+        let saver = Saver::spawn(data_path.clone(), move || {
             repaint.request_repaint_of(ViewportId::ROOT)
         })?;
         // The app works without a tray (e.g. a desktop with no tray area), so a failure is only
@@ -259,6 +271,9 @@ impl TackApp {
                 confirming: None,
                 undo: None,
                 show_trash: false,
+                data_path,
+                backups: Vec::new(),
+                selected_backup: 0,
                 search: String::new(),
                 quitting: false,
                 autostart,
@@ -617,14 +632,89 @@ impl AppState {
         action
     }
 
-    /// Draw the trash part of the list window: Empty trash and the trashed notes.
+    /// Draw the daily backup picker and its Restore button, if there are backups.
+    ///
+    /// # Returns
+    ///
+    /// [`ListAction::RestoreBackup`] if Restore was clicked.
+    fn backups_ui(&mut self, ui: &mut Ui) -> Option<ListAction> {
+        let selected = self.backups.get(self.selected_backup)?;
+        let shown = self.selected_backup;
+        let mut picked = shown;
+        let (_, restore) = egui::Sides::new().show(
+            ui,
+            |ui| {
+                ui.label("Backup");
+                egui::ComboBox::from_id_salt("backup")
+                    .selected_text(selected.date.as_str())
+                    .show_ui(ui, |ui| {
+                        for (index, backup) in self.backups.iter().enumerate() {
+                            ui.selectable_value(&mut picked, index, backup.date.as_str());
+                        }
+                    })
+                    .response
+                    .on_hover_text("Daily copies of all notes (dates in UTC)")
+                    .accessible_name("Backup date");
+            },
+            |ui| {
+                // The backup shown when the frame began: picking another cannot happen in the
+                // same frame as clicking Restore.
+                let confirm = Confirm::RestoreBackup(shown);
+                let label = confirm_label(ui, "Restore", self.confirming, confirm);
+                ui.small_button(label)
+                    .on_hover_text("Replace all notes with this backup")
+                    .clicked()
+            },
+        );
+        self.selected_backup = picked;
+        restore.then_some(ListAction::RestoreBackup(shown))
+    }
+
+    /// Read the list of daily backups again, newest selected.
+    fn refresh_backups(&mut self) {
+        self.selected_backup = 0;
+        match backup::list(&self.data_path) {
+            Ok(backups) => self.backups = backups,
+            Err(error) => {
+                self.backups.clear();
+                self.status = Some(Status::Error(format!("Could not list backups: {error}")));
+            }
+        }
+    }
+
+    /// Replace every note with the backup at `index` in `backups`, keeping the current theme
+    /// and zoom, and report the outcome.
+    fn restore_backup(&mut self, index: usize) {
+        let Some(chosen) = self.backups.get(index) else {
+            return;
+        };
+        let restored = backup::restore(&self.data_path, chosen);
+        self.status = Some(match restored {
+            Ok(mut store) => {
+                store.theme = self.store.theme;
+                store.zoom = self.store.zoom;
+                let message = format!(
+                    "Restored the backup from {}. The notes it replaced were saved as \
+                     backups/notes-before-restore.json.",
+                    chosen.date
+                );
+                self.store = store;
+                self.undo = None;
+                self.mark_dirty();
+                Status::Info(message)
+            }
+            Err(error) => Status::Error(format!("Could not restore the backup: {error}")),
+        });
+    }
+
+    /// Draw the trash part of the list window: backups, Empty trash and the trashed notes.
     ///
     /// # Returns
     ///
     /// The action the user chose, if any.
-    fn trash_ui(&self, ui: &mut Ui) -> Option<ListAction> {
+    fn trash_ui(&mut self, ui: &mut Ui) -> Option<ListAction> {
+        let mut action = self.backups_ui(ui);
         let trashed = self.store.trashed();
-        let mut action = None;
         let (_, empty) = egui::Sides::new().show(
             ui,
             |ui| ui.weak(format!("Deleted for good after {TRASH_DAYS} days.")),
@@ -788,7 +878,20 @@ impl AppState {
                 self.mark_dirty();
             }
             ListAction::EmptyTrash => self.confirming = Some(Confirm::EmptyTrash),
-            ListAction::ShowTrash(show) => self.show_trash = show,
+            ListAction::RestoreBackup(index)
+                if confirming == Some(Confirm::RestoreBackup(index)) =>
+            {
+                self.restore_backup(index);
+            }
+            ListAction::RestoreBackup(index) => {
+                self.confirming = Some(Confirm::RestoreBackup(index));
+            }
+            ListAction::ShowTrash(show) => {
+                self.show_trash = show;
+                if show {
+                    self.refresh_backups();
+                }
+            }
         }
     }
 
@@ -1083,6 +1186,9 @@ mod tests {
             confirming: None,
             undo: None,
             show_trash: false,
+            data_path: PathBuf::new(),
+            backups: Vec::new(),
+            selected_backup: 0,
             search: String::new(),
             quitting: false,
             autostart: None,
@@ -1454,6 +1560,32 @@ mod tests {
             harness.run();
             assert!(harness.query_by_label("Groceries").is_some());
             assert!(harness.query_by_label("Undo").is_none());
+        }
+
+        #[test]
+        fn restoring_a_backup_replaces_the_notes_after_confirming() {
+            let (mut state, dir) = temp_state(0);
+            state.data_path = dir.path().join("notes.json");
+            let mut old = NoteStore::default();
+            let id = old.create_note();
+            old.get_mut(id).expect("just created").text = String::from("From backup");
+            storage::save(&state.data_path, &old).expect("save");
+            backup::back_up_daily(&state.data_path, "2026-12-01").expect("backup");
+            state.store.create_note();
+            let mut harness = manager(state);
+
+            harness.get_by_label("Trash (0)").click();
+            harness.run();
+            assert!(harness.query_by_label("Backup date").is_some());
+            harness.get_by_label("Restore").click();
+            harness.run();
+            harness.get_by_label("Confirm").click();
+            harness.run();
+
+            let notes = &harness.state().store.notes;
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].text, "From backup");
+            assert!(matches!(harness.state().status, Some(Status::Info(_))));
         }
 
         #[test]

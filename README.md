@@ -93,8 +93,13 @@ In a list:
 
 Portable mode turns on automatically when a folder named `tack_data` exists next to the
 executable. Folders from before the rename to Tack (`sticky_notes`, `sticky_notes_data`) are
-moved to the new names automatically on first start. If the notes file is ever corrupt, the app moves it to `notes.json.corrupt`
-and starts fresh instead of overwriting it.
+moved to the new names automatically on first start. If the notes file is ever corrupt, the
+app moves it to `notes.json.corrupt` and starts fresh instead of overwriting it.
+
+Once a day, before the first save, the notes file is copied to
+`backups/notes-YYYY-MM-DD.json` next to it (dates in UTC), and the newest 7 copies are kept.
+To go back to one, open **Trash**, pick the date under **Backup** and click **Restore**, then
+**Confirm**. The notes it replaces are saved as `backups/notes-before-restore.json` first.
 
 ## Building
 
@@ -172,6 +177,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/autostart.rs`| Start with the computer (registry on Windows, XDG on Linux)   |
+| `src/backup.rs`   | Daily backups of the notes file and restoring them            |
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
 | `src/export.rs`   | Markdown export                                               |

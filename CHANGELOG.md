@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format is based on
 - **Trash with undo**: Delete moves a note to the trash in one click, with an Undo link.
   The Trash view restores notes or deletes them for good (Delete then Confirm, or Empty
   trash); notes are deleted for good 30 days after they were trashed. Export skips the trash.
+- **Daily backups**: before the first save of each day the notes file is copied to
+  `backups/notes-YYYY-MM-DD.json`, keeping the newest 7. The Trash view restores one after a
+  confirming click, first saving the current notes as `backups/notes-before-restore.json`.
 
 ### Changed
 

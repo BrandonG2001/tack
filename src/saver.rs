@@ -4,12 +4,15 @@
 //! The UI thread serializes a snapshot of the notes and sends the bytes over a channel. The
 //! saver thread writes the newest snapshot it has and leaves the outcome where the UI thread
 //! picks it up. Dropping the [`Saver`] waits for the last write, so nothing is lost on exit.
+//! Before its first write of each day it also makes the daily backup (see [`crate::backup`]).
 
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
+use crate::backup;
+use crate::note::Timestamp;
 use crate::storage::{self, StorageError};
 
 /// Outcome of the newest finished write, waiting to be picked up by the UI thread.
@@ -53,11 +56,24 @@ impl Saver {
         let thread = thread::Builder::new()
             .name(String::from("tack-saver"))
             .spawn(move || {
+                // Day (counted from 1970) of the last daily backup, so the backup folder is
+                // only looked at once a day rather than on every save.
+                let mut backed_up_day = None;
                 // `recv` blocks until a snapshot arrives and fails once the sender is gone.
                 while let Ok(oldest) = queued.recv() {
                     // Snapshots that queued up behind a slow write are outdated: keep the newest.
                     let newest = queued.try_iter().last().unwrap_or(oldest);
-                    let outcome = storage::write_atomic(&path, &newest);
+                    // Copy yesterday's file before it is overwritten for the first time today.
+                    let now = Timestamp::now();
+                    let today = now.secs() / 86_400;
+                    let backup = if backed_up_day == Some(today) {
+                        Ok(())
+                    } else {
+                        backup::back_up_daily(&path, &backup::utc_date(now))
+                            .map(|_| backed_up_day = Some(today))
+                    };
+                    // A failed backup is reported, but never stops the save itself.
+                    let outcome = storage::write_atomic(&path, &newest).and(backup);
                     *lock(&report) = Some(outcome);
                     on_written();
                 }
@@ -128,6 +144,22 @@ mod tests {
         }
         assert!(matches!(saver.finish(), Some(Ok(()))));
         assert_eq!(std::fs::read(&path).expect("read"), b"49");
+    }
+
+    #[test]
+    fn first_write_of_the_day_backs_up_the_old_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("notes.json");
+        std::fs::write(&path, b"old").expect("write");
+        let mut saver = Saver::spawn(path.clone(), || {}).expect("spawn");
+        saver.save(b"new".to_vec());
+        saver.save(b"newer".to_vec());
+        assert!(matches!(saver.finish(), Some(Ok(()))));
+
+        let backups = backup::list(&path).expect("list");
+        assert_eq!(backups.len(), 1);
+        assert_eq!(std::fs::read(&backups[0].path).expect("backup"), b"old");
+        assert_eq!(std::fs::read(&path).expect("notes"), b"newer");
     }
 
     #[test]

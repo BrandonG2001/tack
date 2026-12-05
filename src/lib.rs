@@ -5,6 +5,7 @@
 
 pub mod app;
 pub mod autostart;
+pub mod backup;
 pub mod editing;
 pub mod editor;
 pub mod export;
