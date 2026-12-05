@@ -1,7 +1,8 @@
 name: Release
 
 # Pushing a tag such as `v0.2.0` builds every target and publishes a GitHub release with the
-# archives, a checksum file and the matching CHANGELOG.md section as release notes.
+# archives, the installers (.msi, .deb, .AppImage), a checksum file and the matching
+# CHANGELOG.md section as release notes.
 on:
   push:
     tags: ["v*"]
@@ -9,33 +10,10 @@ on:
 permissions:
   contents: write
 
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  build:
-    name: ${{ matrix.name }}
-    strategy:
-      matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-            archive: windows-x64
-            exe: tack.exe
-          # Linux builds use the oldest supported Ubuntu so the binaries run on any distribution
-          # with that glibc or newer.
-          - name: Linux x64
-            os: ubuntu-22.04
-            archive: linux-x64
-            exe: tack
-          - name: Linux ARM64
-            os: ubuntu-22.04-arm
-            archive: linux-arm64
-            exe: tack
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+  tag:
+    name: Check the tag
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Check the tag matches the Cargo.toml version
@@ -45,30 +23,12 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
             exit 1
           fi
-      - name: Install Linux GUI libraries
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release --locked
-      - name: Package
-        run: |
-          name="tack-${GITHUB_REF_NAME}-${{ matrix.archive }}"
-          mkdir "$name"
-          cp "target/release/${{ matrix.exe }}" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            7z a -tzip "$name.zip" "$name" > /dev/null
-            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
-          else
-            tar -czf "$name.tar.gz" "$name"
-            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.archive }}
-          path: ${{ env.ASSET }}
-          if-no-files-found: error
+
+  build:
+    needs: tag
+    uses: ./.github/workflows/package.yml
+    with:
+      label: ${{ github.ref_name }}
 
   publish:
     name: Publish release

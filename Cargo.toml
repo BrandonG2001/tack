@@ -63,6 +63,27 @@ name = "core"
 # Criterion provides its own `main`, so the built-in bench harness must be off.
 harness = false
 
+# The Debian package, built by `cargo deb --no-build` (packaging/build-linux.sh). `$auto` adds
+# the libraries the binary links to; the rest are loaded at run time, so they are listed here.
+[package.metadata.deb]
+maintainer = "Tack maintainers <https://github.com/BrandonG2001/tack/issues>"
+section = "utils"
+extended-description = """\
+Each note is its own small window, with bold, italic, lists, checklists and links, a color and \
+an optional always-on-top pin. Notes save themselves as you type and the app waits in the \
+system tray."""
+depends = "$auto, libgl1, libegl1, libxkbcommon0"
+# Wayland sessions need the first two, X11 sessions the rest.
+recommends = """\
+libwayland-client0, libwayland-egl1, libxkbcommon-x11-0, libx11-6, libxcursor1, libxrandr2, \
+libxi6, fonts-dejavu-core"""
+assets = [
+    ["target/release/tack", "usr/bin/", "755"],
+    ["packaging/linux/tack.desktop", "usr/share/applications/", "644"],
+    ["assets/icon.png", "usr/share/icons/hicolor/256x256/apps/tack.png", "644"],
+    ["README.md", "usr/share/doc/tack/", "644"],
+]
+
 [profile.release]
 opt-level = 3
 lto = "fat"

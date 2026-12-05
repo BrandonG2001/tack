@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Tack
+GenericName=Sticky notes
+Comment=Sticky notes with rich text
+Exec=tack
+Icon=tack
+Terminal=false
+Categories=Utility;
+Keywords=notes;sticky;memo;
+StartupWMClass=tack

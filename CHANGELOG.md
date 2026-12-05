@@ -21,6 +21,12 @@ All notable changes to this project are documented here. The format is based on
 - **Minimize to tray**: minimizing the list window hides it in the tray instead of the
   taskbar; the note windows stay where they are, and **Show notes** brings it back. Not on
   Wayland, which does not report minimized windows.
+- **Installers** next to the portable archives in each release: a per-user Windows installer
+  (`.msi`, no administrator rights needed), a Debian/Ubuntu package (`.deb`) and an
+  `.AppImage`, for x64 and (on Linux) ARM64. Both Linux packages add Tack to the application
+  menu with its icon. CI builds them on every push.
+- **Start with computer** in an AppImage starts the AppImage file, not the temporary copy of
+  the program it runs from.
 
 ### Changed
 

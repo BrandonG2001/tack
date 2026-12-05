@@ -7,6 +7,7 @@
 //! Either entry runs Tack with [`HIDDEN_ARG`], so it starts in the tray. The entry itself is
 //! the setting: nothing about it is stored in the notes file.
 
+use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +46,26 @@ pub enum AutostartError {
 ///
 /// Returns [`AutostartError::UnknownExe`] if the operating system cannot tell.
 pub fn current_exe() -> Result<PathBuf, AutostartError> {
-    std::env::current_exe().map_err(AutostartError::UnknownExe)
+    launcher_path(std::env::var_os("APPIMAGE"), std::env::current_exe)
+}
+
+/// The file that starts Tack: the AppImage if it runs from one, otherwise the executable.
+///
+/// Inside an AppImage the executable runs from a temporary mount that is gone once Tack exits,
+/// so a startup entry must name the AppImage file, which its runtime puts in `APPIMAGE`.
+///
+/// # Arguments
+///
+/// * `appimage` - The value of `APPIMAGE`, if set
+/// * `executable` - Finds the running executable (`std::env::current_exe`)
+fn launcher_path(
+    appimage: Option<OsString>,
+    executable: impl FnOnce() -> io::Result<PathBuf>,
+) -> Result<PathBuf, AutostartError> {
+    match appimage.filter(|path| !path.is_empty()) {
+        Some(path) => Ok(PathBuf::from(path)),
+        None => executable().map_err(AutostartError::UnknownExe),
+    }
 }
 
 /// The current user's startup entry for Tack.
@@ -354,6 +374,20 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_appimage_starts_from_its_file() {
+        let executable = || Ok(PathBuf::from("/tmp/.mount_TackX/usr/bin/tack"));
+        let appimage = Some(OsString::from("/home/a/Apps/Tack.AppImage"));
+        let path = launcher_path(appimage, executable).expect("path");
+        assert_eq!(path, Path::new("/home/a/Apps/Tack.AppImage"));
+        for unset in [None, Some(OsString::new())] {
+            let path = launcher_path(unset, executable).expect("path");
+            assert_eq!(path, Path::new("/tmp/.mount_TackX/usr/bin/tack"));
+        }
+        let unknown = launcher_path(None, || Err(io::Error::other("gone")));
+        assert!(matches!(unknown, Err(AutostartError::UnknownExe(_))));
+    }
 
     fn exe(name: &str) -> PathBuf {
         std::env::temp_dir().join("Tack test").join(name)

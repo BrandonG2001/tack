@@ -54,3 +54,12 @@ jobs:
       - run: cargo test --all-targets --locked
       - run: cargo test --doc --locked
       - run: cargo doc --no-deps --locked
+
+  # The release archives and installers, built the way a release builds them (without the slow
+  # link-time optimization), so packaging problems show up before a tag is pushed.
+  packages:
+    name: Packages
+    uses: ./.github/workflows/package.yml
+    with:
+      label: ci
+      fast: true

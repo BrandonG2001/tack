@@ -25,6 +25,23 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
   copy of the app can run at a time, so two copies never overwrite each other's notes. If Tack
   ever crashes, it saves what you typed just before the crash on the way out.
 
+## Installing
+
+Each [release](https://github.com/BrandonG2001/tack/releases) has, for Windows x64, Linux x64
+and Linux ARM64:
+
+| File                    | What it is                                                     |
+|-------------------------|----------------------------------------------------------------|
+| `*-windows-x64.msi`     | Windows installer. Installs for you only, without administrator rights, to `%LOCALAPPDATA%\Programs\Tack` with a Start menu shortcut. |
+| `*.deb`                 | Debian/Ubuntu package: `sudo apt install ./tack-*.deb`. Adds Tack to the application menu. |
+| `*.AppImage`            | Runs on most Linux distributions without installing: make it executable and start it. |
+| `*.zip`, `*.tar.gz`     | Portable archives: the program and its documents (see [Portable package](#portable-package)). |
+
+Uninstalling keeps your notes. Turn off **Start with computer** first if it is on, as the
+startup entry is the app's own and an uninstaller leaves it in place. An AppImage started at
+sign-in is started from where it is, so keep it in one place (moving it updates the entry the
+next time it runs). Each file's checksum is in `SHA256SUMS.txt`.
+
 ## Usage
 
 The small **Tack** window lists all notes. Click a note to open it (or bring it to the
@@ -164,9 +181,15 @@ CI runs the same checks on Windows x64, Linux x64 and Linux ARM64 for every push
 2. Commit, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
 
 The release workflow checks that the tag matches `Cargo.toml`, builds Windows x64, Linux x64
-and Linux ARM64 archives, and publishes them as a GitHub release with a `SHA256SUMS.txt` file
-and that version's changelog section as the notes. The Linux binaries are built on Ubuntu
-22.04 and run on any distribution with glibc 2.35 or newer.
+and Linux ARM64 archives and installers (`.github/workflows/package.yml`, which CI also runs),
+and publishes them as a GitHub release with a `SHA256SUMS.txt` file and that version's
+changelog section as the notes. The Linux binaries are built on Ubuntu 22.04 and run on any
+distribution with glibc 2.35 or newer.
+
+The installers can also be built locally after `cargo build --release`:
+`packaging/build-msi.sh tack.msi` needs WiX 5 (`dotnet tool install --global wix --version
+5.0.2`), and `packaging/build-linux.sh tack` (making `tack.deb` and `tack.AppImage`) needs
+`cargo-deb` and `curl`. The AppImage tools it downloads are pinned and checked by SHA-256.
 
 ### Benchmarks
 
@@ -189,6 +212,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `benches/core.rs` | Criterion benchmarks                                          |
 | `tests/fixtures/` | A notes file for every format version, to test upgrades        |
 | `docs/notes-format.md` | Specification of the notes file format                 |
+| `packaging/`      | Installer sources and build scripts (MSI, .deb, AppImage)     |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/autostart.rs`| Start with the computer (registry on Windows, XDG on Linux)   |

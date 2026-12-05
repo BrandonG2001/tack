@@ -1,0 +1,84 @@
+name: Package
+
+# Builds the release archives and installers for every target and uploads them as workflow
+# artifacts. Called by release.yml for a tag, and by ci.yml so that a broken package shows up
+# before a release.
+on:
+  workflow_call:
+    inputs:
+      label:
+        description: Middle of the file names, tack-LABEL-windows-x64.zip (the tag, or "ci")
+        required: true
+        type: string
+      fast:
+        description: Build without link-time optimization, for checks only
+        required: false
+        default: false
+        type: boolean
+
+env:
+  CARGO_TERM_COLOR: always
+  # A checks-only build skips the slow whole-program optimization of the release profile.
+  CARGO_PROFILE_RELEASE_LTO: ${{ inputs.fast && 'false' || 'fat' }}
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.fast && '16' || '1' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    strategy:
+      matrix:
+        include:
+          - name: Windows x64
+            os: windows-latest
+            archive: windows-x64
+            exe: tack.exe
+          # Linux builds use the oldest supported Ubuntu so the binaries run on any distribution
+          # with that glibc or newer.
+          - name: Linux x64
+            os: ubuntu-22.04
+            archive: linux-x64
+            exe: tack
+          - name: Linux ARM64
+            os: ubuntu-22.04-arm
+            archive: linux-arm64
+            exe: tack
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux GUI libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install WiX
+        if: runner.os == 'Windows'
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          echo "$USERPROFILE/.dotnet/tools" >> "$GITHUB_PATH"
+      - name: Install cargo-deb
+        if: runner.os == 'Linux'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          name="tack-${{ inputs.label }}-${{ matrix.archive }}"
+          mkdir "$name" dist
+          cp "target/release/${{ matrix.exe }}" README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE "$name/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z a -tzip "dist/$name.zip" "$name" > /dev/null
+            packaging/build-msi.sh "dist/$name.msi"
+          else
+            tar -czf "dist/$name.tar.gz" "$name"
+            packaging/build-linux.sh "dist/$name"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.archive }}
+          path: dist/*
+          if-no-files-found: error

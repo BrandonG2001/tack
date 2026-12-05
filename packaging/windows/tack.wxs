@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Windows installer for Tack, built by packaging/build-msi.sh with WiX 5.
+
+  It installs for the current user only, so it needs no administrator rights: the program goes
+  to %LOCALAPPDATA%\Programs\Tack and a shortcut to the Start menu. The notes, in
+  %APPDATA%\tack, are never touched, so uninstalling keeps them.
+
+  Variables passed by the build script: Version (x.y.z) and BinDir (the folder with tack.exe).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <!-- The upgrade code identifies Tack across versions: never change it. -->
+  <Package Name="Tack" Manufacturer="Tack" Version="$(Version)" Scope="perUser"
+           UpgradeCode="70FE4F1E-5AFB-4AF8-BFC6-68DF1EEF0D2D" Language="1033">
+    <!-- Installing any version replaces the installed one. A release candidate and its final
+         release share x.y.z, hence same-version upgrades. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of Tack is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="TackIcon" SourceFile="assets\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="TackIcon" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/BrandonG2001/tack" />
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="Tack" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- Files in a user's profile need a registry value as their key path and must remove
+         their folders on uninstall (Windows Installer rules ICE38 and ICE64). Such a component
+         cannot have a generated GUID, so it has a fixed one: keep it while its contents stay the
+         same, and give it a new one when a file is added or removed. -->
+    <Component Id="ProgramFiles" Directory="INSTALLFOLDER"
+               Guid="E21C192E-686F-4B40-B39F-9C8393B0EB51">
+      <File Id="TackExe" Source="$(BinDir)\tack.exe" />
+      <File Source="README.md" />
+      <File Source="CHANGELOG.md" />
+      <File Source="LICENSE-MIT" />
+      <File Source="LICENSE-APACHE" />
+      <RegistryValue Root="HKCU" Key="Software\Tack\Installer" Name="Program" Type="integer"
+                     Value="1" KeyPath="yes" />
+      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      <!-- Removed only if empty, so other programs in it are safe. -->
+      <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsFolder" On="uninstall" />
+    </Component>
+
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+      <Shortcut Id="TackShortcut" Name="Tack" Description="Sticky notes"
+                Target="[#TackExe]" WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\Tack\Installer" Name="Shortcut" Type="integer"
+                     Value="1" KeyPath="yes" />
+    </Component>
+  </Package>
+</Wix>
