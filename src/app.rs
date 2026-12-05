@@ -12,15 +12,16 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align, Button, Color32, Context, FontFamily, Frame, IconData, Id, Key, KeyboardShortcut,
-    Layout, Margin, Modifiers, Pos2, Response, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
-    ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
+    self, Align, Button, Color32, Context, DroppedFileHandle, FontFamily, Frame, IconData, Id, Key,
+    KeyboardShortcut, Layout, Margin, Modifiers, Pos2, Response, RichText, Sense, Stroke, TextEdit,
+    Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
 };
 
 use crate::autostart::{self, Autostart};
 use crate::backup::{self, Backup};
 use crate::editor::{self, COMMANDS, EditCommand};
 use crate::export;
+use crate::import;
 use crate::markup::MarkupTheme;
 use crate::note::{
     ListedNote, Note, NoteColor, NoteId, NoteSort, NoteStore, TRASH_DAYS, Timestamp, WindowRect,
@@ -405,6 +406,49 @@ impl AppState {
             self.mark_dirty();
             ctx.request_repaint_of(ViewportId::ROOT);
         }
+        // Files dropped on any window. Cloning the list (cheap shared handles) only when there
+        // is one keeps the common frame allocation-free.
+        let dropped = ctx.input(|input| {
+            let files = &input.raw.dropped_files;
+            (!files.is_empty()).then(|| files.clone())
+        });
+        if let Some(files) = dropped {
+            self.import_files(&files);
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+    }
+
+    /// Add each dropped Markdown or text file as a closed note and report the outcome.
+    fn import_files(&mut self, files: &[DroppedFileHandle]) {
+        let mut imported = 0_usize;
+        let mut first_error = None;
+        let mut failed = 0_usize;
+        for file in files {
+            match import::import_file(&mut self.store, file.path(), file.bytes()) {
+                Ok(_) => imported += 1,
+                Err(error) => {
+                    failed += 1;
+                    first_error.get_or_insert(error);
+                }
+            }
+        }
+        if imported > 0 {
+            self.mark_dirty();
+        }
+        let noun = |count: usize| if count == 1 { "note" } else { "notes" };
+        self.status = Some(match first_error {
+            None => Status::Info(format!("Imported {imported} {}.", noun(imported))),
+            Some(error) => {
+                let others = match failed {
+                    1 => String::new(),
+                    _ => format!(" (and {} more)", failed - 1),
+                };
+                Status::Error(format!(
+                    "Imported {imported} {}; {error}{others}.",
+                    noun(imported)
+                ))
+            }
+        });
     }
 
     /// Switch theme and repaint every window.
@@ -543,6 +587,9 @@ impl AppState {
             }
             ui.separator();
 
+            if ctx.input(|input| !input.raw.hovered_files.is_empty()) {
+                ui.strong("Drop Markdown or text files to import them as notes.");
+            }
             match &self.status {
                 Some(Status::Info(message)) => {
                     ui.label(message);
@@ -1645,6 +1692,59 @@ mod tests {
             harness.get_by_label("Search notes").type_text("zzz");
             harness.run();
             assert!(harness.query_by_label("No matching notes.").is_some());
+        }
+
+        /// A dropped file held in memory, standing in for one dragged from the file manager.
+        #[derive(Debug)]
+        struct MemoryFile {
+            path: PathBuf,
+            bytes: Vec<u8>,
+        }
+
+        impl egui::DroppedFile for MemoryFile {
+            fn path(&self) -> &Path {
+                &self.path
+            }
+
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                Ok(self.bytes.clone())
+            }
+        }
+
+        #[test]
+        fn dropped_markdown_files_become_notes() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+            // While files hover, egui keeps repainting, so step once instead of `run`.
+            harness
+                .input_mut()
+                .hovered_files
+                .push(egui::HoveredFile::default());
+            harness.step();
+            assert!(
+                harness
+                    .query_by_label("Drop Markdown or text files to import them as notes.")
+                    .is_some()
+            );
+            harness.input_mut().hovered_files.clear();
+
+            for (name, bytes) in [("Plan.md", "# Plan\n- [ ] call"), ("photo.png", "")] {
+                let file = MemoryFile {
+                    path: PathBuf::from(name),
+                    bytes: bytes.as_bytes().to_vec(),
+                };
+                harness.input_mut().dropped_files.push(Arc::new(file));
+            }
+            harness.run();
+
+            let state = harness.state();
+            assert_eq!(state.store.notes.len(), 1);
+            assert_eq!(state.store.notes[0].text, "# Plan\n[ ] call");
+            assert!(matches!(
+                &state.status,
+                Some(Status::Error(message)) if message.contains("photo.png")
+            ));
+            assert!(harness.query_by_label("Plan").is_some());
         }
 
         #[test]

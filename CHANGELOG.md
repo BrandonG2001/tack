@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format is based on
 - **Daily backups**: before the first save of each day the notes file is copied to
   `backups/notes-YYYY-MM-DD.json`, keeping the newest 7. The Trash view restores one after a
   confirming click, first saving the current notes as `backups/notes-before-restore.json`.
+- **Markdown import**: drop `.md`, `.markdown` or `.txt` files on any window to add each as
+  a note. Export then import gives back the same notes; Markdown `__bold__` becomes bold.
 
 ### Changed
 

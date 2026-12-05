@@ -39,6 +39,8 @@ Closing a note that has no text deletes it right away. **Gather** moves every op
 list window, which brings back notes left off-screen after unplugging a monitor. **Export** (at
 the bottom) saves every note as a Markdown file in a new `Tack export` folder in your
 Documents folder; underline becomes `<u>...</u>` since Markdown has no underline syntax.
+To import, drop `.md`, `.markdown` or `.txt` files on any Tack window: each becomes a
+(closed) note, with the export conversions undone and Markdown `__bold__` read as bold.
 
 The **tray icon** menu has **New note**, **Show notes**, **Hide notes** and **Quit**; clicking
 the icon itself shows the notes again. Closing the list window hides every window and keeps
@@ -181,6 +183,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
 | `src/export.rs`   | Markdown export                                               |
+| `src/import.rs`   | Markdown import (dropped files)                               |
 | `src/markup.rs`   | Markup parser and text layout                                 |
 | `src/note.rs`     | Note data model                                               |
 | `src/saver.rs`    | Background thread that writes the notes file                  |
