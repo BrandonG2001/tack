@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 ### Added
 
 - Continuous integration on Windows x64, Linux x64 and Linux ARM64: formatting, clippy, tests,
@@ -76,6 +78,5 @@ All notable changes to this project are documented here. The format is based on
   strikethrough, inline code, headings, bulleted and numbered lists), autosave with atomic
   writes, portable mode, Dark / Light / Dark blue / Gray themes, and Ctrl+scroll zoom.
 
-[Unreleased]: https://github.com/BrandonG2001/tack/compare/v0.1.1...HEAD
-[0.1.1]: https://github.com/BrandonG2001/tack/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/BrandonG2001/tack/releases/tag/v0.1.0
+[Unreleased]: https://github.com/BrandonG2001/tack/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/BrandonG2001/tack/releases/tag/v0.2.0
