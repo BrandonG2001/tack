@@ -1,6 +1,6 @@
 [package]
 name = "tack"
-version = "0.3.0"
+version = "1.0.0-rc.1"
 edition = "2024"
 rust-version = "1.95"
 description = "Tack: a minimal, fast, memory-efficient sticky notes app with rich-text formatting"
@@ -20,6 +20,9 @@ eframe = { version = "0.37", default-features = false, features = [
     "x11",
     # Opens links clicked in notes in the default browser.
     "links",
+    # Gives screen readers each control's name and role (UI Automation on Windows, AT-SPI on
+    # Linux). The names are checked by the GUI tests.
+    "accesskit",
 ] }
 # The font parser egui uses, to check a system font's weight and that egui can read it before
 # handing it over (egui stops the app on a font it cannot parse). Keep in step with egui's.

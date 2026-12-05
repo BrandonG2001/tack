@@ -321,8 +321,9 @@ stay within are in [docs/performance.md](docs/performance.md):
 
 ## Performance notes
 
-- Uses the lightweight OpenGL (`glow`) backend instead of `wgpu`, without accessibility or
-  system font discovery. The release binary is about 6.8 MB on Windows and 11 MB on Linux.
+- Uses the lightweight OpenGL (`glow`) backend instead of `wgpu`, without system font
+  discovery. The release binary is about 7.2 MB on Windows and 12.6 MB on Linux, of which
+  screen-reader support (AccessKit) is 0.4 MB and 1.5 MB.
 - Parsing and styling are a single O(n) pass per frame, and frames only happen on input.
   egui caches the styled text layout, so an unchanged note is never laid out again.
 - Most of the memory use is the OpenGL driver, loaded once: about 65 MB with only the list

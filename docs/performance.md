@@ -56,11 +56,11 @@ Measured on 2026-12-05 with an Intel Core i5-13600K. "Linux" is Ubuntu 26.04 und
 | Key press, 1 MB note                  | 56 ms      | 49 ms     |
 | Load, 1 MB note                       | 1.4 ms     | 0.5 ms    |
 | Autosave, 1 MB note                   | 2.5 ms     | 0.7 ms    |
-| Start to first window                 | 233 ms     | 60-160 ms |
+| Start to first window                 | 253 ms     | 60-160 ms |
 | Memory, list window only              | 69.5 MB    | 33.7 MB   |
-| Memory per open note window           | 0.96 MB    | 0.48 MB   |
+| Memory per open note window           | 1.04 MB    | 0.48 MB   |
 | CPU while idle for 5 s                | 0 ms       | 20 ms     |
-| Program size                          | 6.76 MB    | 11.1 MB   |
+| Program size                          | 7.18 MB    | 12.6 MB   |
 
 Typing in a 1 MB note is well within its budget but not instant. Most of the time goes to
 egui laying out every glyph of the note again after each edit; Tack's own styling pass is

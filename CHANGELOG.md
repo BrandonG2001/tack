@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.0-rc.1] - 2026-12-05
+
 ### Added
 
 - `docs/notes-format.md` specifies the notes file format, which is now frozen for 1.x. A
@@ -39,6 +41,9 @@ All notable changes to this project are documented here. The format is based on
   the focused note, Delete moves it to the trash and focuses the next one, Escape leaves Trash
   or Settings, and the list scrolls to the note the keyboard reaches. A test opens every view,
   drop-down and menu and checks that each control has an accessible name.
+- **Screen readers** (Narrator, NVDA, Orca) can now read and operate Tack's windows: the
+  release build includes egui's AccessKit support, which the GUI tests had checked but the app
+  had left out. It adds 0.4 MB to the Windows binary and 1.5 MB to the Linux one.
 - Two dark note colors for dark themes, **Charcoal** and **Midnight**, with light toolbar text.
   Every note color's toolbar text now meets the WCAG AA contrast level (tested).
 - **Performance budgets** in `docs/performance.md`, checked before each release: typing
@@ -176,6 +181,7 @@ All notable changes to this project are documented here. The format is based on
   strikethrough, inline code, headings, bulleted and numbered lists), autosave with atomic
   writes, portable mode, Dark / Light / Dark blue / Gray themes, and Ctrl+scroll zoom.
 
-[Unreleased]: https://github.com/BrandonG2001/tack/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/BrandonG2001/tack/compare/v1.0.0-rc.1...HEAD
+[1.0.0-rc.1]: https://github.com/BrandonG2001/tack/compare/v0.3.0...v1.0.0-rc.1
 [0.3.0]: https://github.com/BrandonG2001/tack/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BrandonG2001/tack/releases/tag/v0.2.0

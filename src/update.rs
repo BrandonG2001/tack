@@ -393,7 +393,14 @@ mod tests {
         for bad in ["", "v", "1.2", "1.2.3.4", "1.x.3", "1.2.3 ", "latest"] {
             assert!(bad.parse::<Version>().is_err(), "{bad:?}");
         }
-        assert_eq!(Version::current().to_string(), env!("CARGO_PKG_VERSION"));
+        // Tack's own version reads, release candidates (`1.0.0-rc.1`) included.
+        let package = env!("CARGO_PKG_VERSION");
+        let current = Version::current();
+        assert!(package.starts_with(&format!(
+            "{}.{}.{}",
+            current.major, current.minor, current.patch
+        )));
+        assert_eq!(current.released, !package.contains('-'));
     }
 
     #[test]
