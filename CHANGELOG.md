@@ -12,12 +12,23 @@ All notable changes to this project are documented here. The format is based on
   notes file for every format version (0, 1 and 2) is kept in `tests/fixtures` and must load;
   saving the current one must give back the same file, so the format cannot change by
   accident.
+- Property tests (`proptest`, in `tests/text_properties.rs`) feed the markup styling, the
+  edit commands and the Markdown conversion random notes, including multi-byte characters.
 
 ### Changed
 
 - A crash no longer loses what was typed in the last half second: release builds now unwind
   on a panic instead of aborting, and the unsaved notes are written before Tack exits. The
   release binary grows from about 5.5 MB to 6.6 MB.
+
+### Fixed
+
+- Bold (or another style) applied twice to a selection across several lines added the markers
+  again instead of removing them. Selecting `**wo` of a bold word and pressing Ctrl+B now
+  removes the bold, and pressing a style shortcut twice with nothing selected takes the
+  inserted markers back out.
+- Markdown import no longer drops a note's final newline or a backslash that really ends a
+  line (such as `C:\dir\`), and reads tab-indented list items as lists.
 
 ## [0.3.0] - 2026-12-04
 

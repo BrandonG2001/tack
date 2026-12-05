@@ -4,7 +4,7 @@ use std::path::Path;
 
 use thiserror::Error;
 
-use crate::markup::{InlineStyle, LineTokens};
+use crate::markup::{InlineStyle, LineTokens, line_prefix_len, parse_heading};
 use crate::note::{NoteId, NoteStore};
 
 /// File extensions that are imported, compared ignoring case.
@@ -41,7 +41,9 @@ pub enum ImportError {
 ///   checklist items `[ ] ` / `[x] `.
 /// * `<u>text</u>` becomes underline, `__text__`. Markdown's own `__text__` means bold, so it
 ///   becomes `**text**`.
-/// * A `\` ending a line (a Markdown line break) is removed.
+/// * A `\` ending a text line followed by another text line (a Markdown line break) is
+///   removed. Anywhere else, as on a line before a list or a blank line, it is a real
+///   backslash and is kept.
 ///
 /// Everything else (headings, numbered lists, other styles) is the same in both.
 ///
@@ -60,25 +62,44 @@ pub enum ImportError {
 pub fn from_markdown(markdown: &str) -> String {
     let mut text = String::with_capacity(markdown.len());
     let mut tokens = LineTokens::default();
-    // `lines` also removes the `\r` of Windows line endings.
-    for (index, line) in markdown.lines().enumerate() {
-        if index > 0 {
-            text.push('\n');
-        }
-        // A single trailing `\` is a line break; `\\` is an escaped backslash.
-        let line = match line.strip_suffix('\\') {
-            Some(rest) if !rest.ends_with('\\') => rest,
+    // `split`, unlike `lines`, keeps a final empty line, so a note ending in a newline keeps it.
+    // `peekable` lets each line look at the next one, like `itertools.pairwise` in Python.
+    let mut lines = markdown
+        .split('\n')
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .peekable();
+    while let Some(line) = lines.next() {
+        let line = match (line.strip_suffix('\\'), lines.peek()) {
+            (Some(rest), Some(next)) if is_line_break(rest, next) => rest,
             _ => line,
         };
         let content = push_list_prefix(&mut text, line);
         push_inline(&mut text, content, &mut tokens);
+        if lines.peek().is_some() {
+            text.push('\n');
+        }
     }
     text
 }
 
+/// Whether a `\` after `line` is a line break added by [`crate::export::to_markdown`], given
+/// the `next` line: `line` is text (not blank, not a heading) and so is `next` (not blank, no
+/// heading or list marker).
+fn is_line_break(line: &str, next: &str) -> bool {
+    let next_item = next.trim_start_matches([' ', '\t']);
+    !line.trim().is_empty()
+        && parse_heading(line).is_none()
+        && !next.trim().is_empty()
+        && line_prefix_len(next) == 0
+        && !["- ", "* ", "+ "]
+            .iter()
+            .any(|bullet| next_item.starts_with(bullet))
+}
+
 /// Append `line`'s indent and list marker in note markup, returning the rest of the line.
 fn push_list_prefix<'a>(text: &mut String, line: &'a str) -> &'a str {
-    let body = line.trim_start_matches(' ');
+    // Tabs count as indentation too, as in `parse_list_prefix`.
+    let body = line.trim_start_matches([' ', '\t']);
     text.push_str(&line[..line.len() - body.len()]);
     let Some(item) = ["- ", "* ", "+ "]
         .iter()
@@ -210,11 +231,22 @@ mod tests {
 
     #[test]
     fn reads_common_markdown() {
-        let markdown = "* star\r\n+ plus\r\n- [X] done\r\nescaped \\\\\r\n---";
+        // `\\` before a text line is an escaped backslash: one `\` stays, and so does the line.
+        // A `\` before a list item or the end is a real backslash, not a line break.
+        let markdown = "* star\r\n+ plus\r\n- [X] done\r\nescaped \\\\\r\n---\\\r\n\ta\\\n\t- b\\";
         assert_eq!(
             from_markdown(markdown),
-            "\u{2022} star\n\u{2022} plus\n[x] done\nescaped \\\\\n---"
+            "\u{2022} star\n\u{2022} plus\n[x] done\nescaped \\\n---\n\ta\\\n\t\u{2022} b\\"
         );
+    }
+
+    #[test]
+    fn edge_cases_found_by_the_property_tests_round_trip() {
+        // A final newline, a real backslash at the end of a line before a text line and before
+        // a blank one, and a tab-indented checklist item.
+        for note in ["a\n", "C:\\dir\\\nnext", "end \\\n\nnext", "\t[ ] tabbed"] {
+            assert_eq!(from_markdown(&to_markdown(note)), note, "{note:?}");
+        }
     }
 
     #[test]

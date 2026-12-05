@@ -1,0 +1,12 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e7f8833e16da9b7b15e724a8d5ca36ba3a639e174c2a5d9caf0044821631bed0 # shrinks to text = "a\n"
+cc 6d996c1b970c3caa5104d3b0b622744cc7bc388dcf9c805ce4f12019573bf399 # shrinks to (text, selection) = ("aa\naaa- [ ] aaaaaaaa", Selection { start: 0, end: 4 })
+cc aaa44747a210cf4e6ed98d868890b97b9ca62d7f01b5485856f533c1b2e057db # shrinks to (text, selection) = ("aa- [ ] - [ ] - [ ] *aaa- [ ] aaaaaaa_aaaaa12. 12. a", Selection { start: 21, end: 21 })
+cc e60bfc7fc94c4a3324f350e518917db4ca86b1ae37271ea32e41748ac4bc9955 # shrinks to text = "\t- [ ] "
+cc aef658ab4a83da88470a43fdff3f399d913b9707a901973f28b8949d389d6829 # shrinks to text = "+ "
+cc f22a967f739c5b5723fb59b026385fc49eb70777e834065231920bfc88f3b881 # shrinks to text = "<u>"

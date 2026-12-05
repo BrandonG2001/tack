@@ -141,7 +141,8 @@ tack/
 ## Development
 
 ```sh
-cargo test                                  # unit, GUI (egui_kittest) and doc tests
+cargo test                                  # unit, GUI (egui_kittest), property and doc tests
+PROPTEST_CASES=100000 cargo test --release --test text_properties   # a deeper property run
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo bench                                 # criterion benchmarks

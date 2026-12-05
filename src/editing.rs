@@ -163,15 +163,17 @@ fn edit(text: &mut String, edits: &[Edit], selection: Selection) -> Selection {
 /// `*` is shared by bold and italic: an odd run contains an italic marker, a run of two or more
 /// contains a bold marker (`***x***` is both).
 const fn runs_apply_style(before: usize, after: usize, style: InlineStyle) -> bool {
+    run_holds_marker(before, style) && run_holds_marker(after, style)
+}
+
+/// Whether a run of `run` marker bytes contains a marker of `style`.
+const fn run_holds_marker(run: usize, style: InlineStyle) -> bool {
     match style {
-        InlineStyle::Italic => before % 2 == 1 && after % 2 == 1,
+        InlineStyle::Italic => run % 2 == 1,
         InlineStyle::Bold
         | InlineStyle::Underline
         | InlineStyle::Strikethrough
-        | InlineStyle::Code => {
-            let len = style.marker().len();
-            before >= len && after >= len
-        }
+        | InlineStyle::Code => run >= style.marker().len(),
     }
 }
 
@@ -210,34 +212,33 @@ fn content_segments(text: &str, selection: Selection) -> Vec<Range<usize>> {
         .collect()
 }
 
-/// Expand `segment` outward if it fully contains its own markers (e.g. the user selected
-/// `**word**` instead of `word`), so it can be detected as already styled.
+/// Shrink `segment` past markers it took in, so it can be detected as already styled.
+///
+/// Each side is looked at on its own: the user may have selected `**word**` instead of `word`,
+/// or only `**wo`. A multi-line selection made by an earlier toggle also ends this way: it
+/// takes in the closing marker of its first line and the opening one of its last. A side moves
+/// inward only if the text just outside it has no marker of its own.
 fn exclude_inner_markers(text: &str, segment: Range<usize>, style: InlineStyle) -> Range<usize> {
-    let marker = style.marker();
-    let byte = marker.as_bytes()[0];
+    let len = style.marker().len();
+    let byte = style.marker().as_bytes()[0];
     let content = &text[segment.clone()];
-    let outer = runs_apply_style(
-        trailing_run(&text[..segment.start], byte),
-        leading_run(&text[segment.end..], byte),
-        style,
-    );
-    let inner = content.len() > 2 * marker.len()
-        && runs_apply_style(
-            leading_run(content, byte),
-            trailing_run(content, byte),
-            style,
-        );
-    if !outer && inner {
-        segment.start + marker.len()..segment.end - marker.len()
-    } else {
-        segment
-    }
+    let start_inside = run_holds_marker(leading_run(content, byte), style)
+        && !run_holds_marker(trailing_run(&text[..segment.start], byte), style);
+    let end_inside = run_holds_marker(trailing_run(content, byte), style)
+        && !run_holds_marker(leading_run(&text[segment.end..], byte), style);
+    // `usize::from(bool)` is 1 for `true` and 0 for `false`, as `int(True)` is in Python.
+    let start = segment.start + len * usize::from(start_inside);
+    let end = segment.end - len * usize::from(end_inside);
+    // A segment of nothing but markers is left alone rather than shrunk to nothing.
+    if start < end { start..end } else { segment }
 }
 
 /// Toggle an inline style on the selection.
 ///
-/// With an empty selection a marker pair is inserted and the caret placed between it. If every
-/// selected line segment already has the style it is removed; otherwise it is added to each.
+/// With an empty selection a marker pair is inserted and the caret placed between it; if the
+/// caret already sits between markers of the style (as right after inserting a pair), they are
+/// removed instead. If every selected line segment already has the style it is removed;
+/// otherwise it is added to each. Toggling twice in a row gives back the original text.
 ///
 /// # Arguments
 ///
@@ -263,10 +264,21 @@ fn exclude_inner_markers(text: &str, segment: Range<usize>, style: InlineStyle) 
 pub fn toggle_inline(text: &mut String, selection: Selection, style: InlineStyle) -> Selection {
     let marker = style.marker();
     let len = marker.len();
+    let byte = marker.as_bytes()[0];
     if selection.is_empty() {
-        text.insert_str(selection.start, marker);
-        text.insert_str(selection.start, marker);
-        return Selection::caret(selection.start + len);
+        let caret = selection.start;
+        // Pressed again right after inserting a pair: take the empty pair back out.
+        if runs_apply_style(
+            trailing_run(&text[..caret], byte),
+            leading_run(&text[caret..], byte),
+            style,
+        ) {
+            text.replace_range(caret - len..caret + len, "");
+            return Selection::caret(caret - len);
+        }
+        text.insert_str(caret, marker);
+        text.insert_str(caret, marker);
+        return Selection::caret(caret + len);
     }
 
     let segments: Vec<Range<usize>> = content_segments(text, selection)
@@ -276,7 +288,6 @@ pub fn toggle_inline(text: &mut String, selection: Selection, style: InlineStyle
     let (Some(first), Some(last)) = (segments.first().cloned(), segments.last().cloned()) else {
         return selection;
     };
-    let byte = marker.as_bytes()[0];
     let remove = segments.iter().all(|segment| {
         runs_apply_style(
             trailing_run(&text[..segment.start], byte),
@@ -602,6 +613,40 @@ pub fn normalize_lists(text: &mut String, selection: Selection) -> Option<Select
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Toggle `style` on `selection` twice, checking the text in between and at the end.
+    fn toggle_twice(text: &str, selection: Selection, style: InlineStyle, styled: &str) {
+        let mut edited = String::from(text);
+        let once = toggle_inline(&mut edited, selection, style);
+        assert_eq!(edited, styled);
+        toggle_inline(&mut edited, once, style);
+        assert_eq!(edited, text);
+    }
+
+    #[test]
+    fn toggling_a_multi_line_selection_twice_undoes_it() {
+        // Found by the property tests: the second toggle used to add `**` again.
+        toggle_twice(
+            "aa\naaa",
+            Selection::new(0, 4),
+            InlineStyle::Bold,
+            "**aa**\n**a**aa",
+        );
+    }
+
+    #[test]
+    fn toggling_at_a_caret_twice_undoes_it() {
+        toggle_twice("ab", Selection::caret(1), InlineStyle::Bold, "a****b");
+        toggle_twice("ab", Selection::caret(1), InlineStyle::Underline, "a____b");
+    }
+
+    #[test]
+    fn a_selection_taking_in_one_marker_counts_as_styled() {
+        let mut text = String::from("**aa** rest");
+        let selection = toggle_inline(&mut text, Selection::new(0, 4), InlineStyle::Bold);
+        assert_eq!(text, "aa rest");
+        assert_eq!(selection, Selection::new(0, 2));
+    }
 
     #[test]
     fn selection_orders_offsets() {

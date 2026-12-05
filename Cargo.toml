@@ -53,6 +53,8 @@ criterion = { version = "0.8", default-features = false, features = [
 ] }
 # Headless GUI tests: finds widgets by accessibility label and simulates input.
 egui_kittest = "0.37"
+# Property tests that feed the text code random notes (tests/text_properties.rs).
+proptest = { version = "1.5", default-features = false, features = ["std"] }
 # Throwaway directories so storage tests never touch the real notes file.
 tempfile = "3.27"
 
