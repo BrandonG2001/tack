@@ -341,7 +341,9 @@ mod tests {
 
     #[test]
     fn version_3_fields_are_read() {
-        assert!(load(&fixture(3)).expect("version 3 file").check_updates);
+        let store = load(&fixture(3)).expect("version 3 file");
+        assert!(store.check_updates);
+        assert_eq!(store.notes[2].color, crate::note::NoteColor::Midnight);
     }
 
     #[test]

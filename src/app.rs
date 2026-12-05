@@ -70,8 +70,25 @@ const DEFAULT_NOTE_SIZE: [f32; 2] = [300.0, 300.0];
 /// Smallest allowed note window.
 const MIN_NOTE_SIZE: [f32; 2] = [280.0, 140.0];
 
-/// Text color on the pastel note toolbar, dark for contrast in every theme.
-const TOOLBAR_TEXT: Color32 = Color32::from_gray(25);
+/// Text color on a note toolbar: dark on the pastel colors, light on the dark ones, whatever
+/// the theme.
+const fn toolbar_text(color: NoteColor) -> Color32 {
+    if color.is_dark() {
+        Color32::from_gray(235)
+    } else {
+        Color32::from_gray(25)
+    }
+}
+
+/// Hover and pressed highlight on a note toolbar, `alpha` strong: darkening on the pastel
+/// colors, lightening on the dark ones.
+fn toolbar_highlight(color: NoteColor, alpha: u8) -> Color32 {
+    if color.is_dark() {
+        Color32::from_white_alpha(alpha)
+    } else {
+        Color32::from_black_alpha(alpha)
+    }
+}
 
 /// How strongly the note accent tints the note body.
 const BODY_TINT: f32 = 0.08;
@@ -1240,20 +1257,20 @@ fn note_builder(note: &Note, spawn: Option<WindowRect>) -> ViewportBuilder {
     }
 }
 
-/// Restyle `ui` for the pastel toolbar: dark text and subtle dark hover fills.
-fn style_toolbar(ui: &mut Ui) {
+/// Restyle `ui` for a toolbar of `color`: contrasting text and subtle hover fills.
+fn style_toolbar(ui: &mut Ui, color: NoteColor) {
     // Compact spacing so every button fits in the minimum note width.
     ui.spacing_mut().item_spacing.x = 2.0;
     ui.spacing_mut().button_padding.x = 5.0;
     let visuals = ui.visuals_mut();
-    visuals.override_text_color = Some(TOOLBAR_TEXT);
-    visuals.selection.bg_fill = Color32::from_black_alpha(60);
+    visuals.override_text_color = Some(toolbar_text(color));
+    visuals.selection.bg_fill = toolbar_highlight(color, 60);
     let widgets = &mut visuals.widgets;
     for (widget, fill) in [
         (&mut widgets.inactive, Color32::TRANSPARENT),
-        (&mut widgets.hovered, Color32::from_black_alpha(30)),
-        (&mut widgets.active, Color32::from_black_alpha(60)),
-        (&mut widgets.open, Color32::from_black_alpha(60)),
+        (&mut widgets.hovered, toolbar_highlight(color, 30)),
+        (&mut widgets.active, toolbar_highlight(color, 60)),
+        (&mut widgets.open, toolbar_highlight(color, 60)),
     ] {
         widget.weak_bg_fill = fill;
         widget.bg_fill = fill;
@@ -1267,7 +1284,7 @@ fn style_toolbar(ui: &mut Ui) {
 ///
 /// The formatting command clicked this frame, if any. Sets `changed` when color or pin changed.
 fn toolbar(ui: &mut Ui, note: &mut Note, changed: &mut bool) -> Option<EditCommand> {
-    style_toolbar(ui);
+    style_toolbar(ui, note.color);
     let ctx = ui.ctx().clone();
     let (command, ()) = egui::Sides::new().show(
         ui,
@@ -1291,8 +1308,8 @@ fn toolbar(ui: &mut Ui, note: &mut Note, changed: &mut bool) -> Option<EditComma
                 .changed();
             ui.menu_button("Color", |ui| {
                 for color in NoteColor::ALL {
-                    let swatch = Button::new(RichText::new(color.label()).color(TOOLBAR_TEXT))
-                        .fill(color.accent());
+                    let label = RichText::new(color.label()).color(toolbar_text(color));
+                    let swatch = Button::new(label).fill(color.accent());
                     if ui.add(swatch).clicked() {
                         note.color = color;
                         *changed = true;
@@ -1461,6 +1478,29 @@ mod tests {
 
     fn first_id(state: &AppState) -> NoteId {
         state.store.notes[0].id
+    }
+
+    /// Relative luminance of a color, as WCAG 2 defines it (0 for black, 1 for white).
+    fn luminance(color: Color32) -> f32 {
+        let linear = |channel: u8| {
+            let value = f32::from(channel) / 255.0;
+            if value <= 0.040_45 {
+                value / 12.92
+            } else {
+                ((value + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    #[test]
+    fn toolbar_text_is_readable_on_every_note_color() {
+        for color in NoteColor::ALL {
+            let (text, accent) = (luminance(toolbar_text(color)), luminance(color.accent()));
+            let contrast = (text.max(accent) + 0.05) / (text.min(accent) + 0.05);
+            // 4.5:1 is WCAG's AA level for normal text.
+            assert!(contrast >= 4.5, "{color:?}: {contrast:.1}:1");
+        }
     }
 
     #[test]

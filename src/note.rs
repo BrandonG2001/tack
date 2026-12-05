@@ -168,20 +168,26 @@ pub enum NoteColor {
     Blue,
     /// Neutral gray.
     Gray,
+    /// Near-black gray, for dark themes (light text on the toolbar).
+    Charcoal,
+    /// Deep navy blue, for dark themes (light text on the toolbar).
+    Midnight,
 }
 
 impl NoteColor {
     /// Every color, in menu order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Yellow,
         Self::Green,
         Self::Pink,
         Self::Purple,
         Self::Blue,
         Self::Gray,
+        Self::Charcoal,
+        Self::Midnight,
     ];
 
-    /// Light pastel accent; always paired with dark text for contrast.
+    /// Toolbar color: a light pastel, or for [`Self::is_dark`] colors a deep shade.
     #[must_use]
     pub const fn accent(self) -> Color32 {
         match self {
@@ -191,6 +197,19 @@ impl NoteColor {
             Self::Purple => Color32::from_rgb(0xC9, 0xB2, 0xF0),
             Self::Blue => Color32::from_rgb(0x9C, 0xCB, 0xF5),
             Self::Gray => Color32::from_rgb(0xC8, 0xC8, 0xC8),
+            Self::Charcoal => Color32::from_rgb(0x3A, 0x3D, 0x42),
+            Self::Midnight => Color32::from_rgb(0x24, 0x33, 0x55),
+        }
+    }
+
+    /// Whether the accent is dark, so text and highlights on it must be light.
+    #[must_use]
+    pub const fn is_dark(self) -> bool {
+        match self {
+            Self::Yellow | Self::Green | Self::Pink | Self::Purple | Self::Blue | Self::Gray => {
+                false
+            }
+            Self::Charcoal | Self::Midnight => true,
         }
     }
 
@@ -204,6 +223,8 @@ impl NoteColor {
             Self::Purple => "Purple",
             Self::Blue => "Blue",
             Self::Gray => "Gray",
+            Self::Charcoal => "Charcoal",
+            Self::Midnight => "Midnight",
         }
     }
 }

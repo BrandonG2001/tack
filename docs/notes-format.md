@@ -51,7 +51,7 @@ the values listed.
 |-----------------|-----------------|------------|------------------------------------------------------|
 | `id`            | integer         | (required) | Unique, never reused; also keys the note's window    |
 | `text`          | string          | `""`       | The note in Tack's markup (see the README's Formatting section) |
-| `color`         | string          | `"Yellow"` | `"Yellow"`, `"Green"`, `"Pink"`, `"Purple"`, `"Blue"` or `"Gray"` |
+| `color`         | string          | `"Yellow"` | `"Yellow"`, `"Green"`, `"Pink"`, `"Purple"`, `"Blue"`, `"Gray"`, `"Charcoal"` or `"Midnight"` |
 | `open`          | boolean         | `false`    | Whether the note's window is open                    |
 | `always_on_top` | boolean         | `false`    | Whether the window stays above others (the Pin button) |
 | `rect`          | object or null  | `null`     | Last window placement, see below; `null` lets Tack place it |
@@ -114,7 +114,7 @@ after `trashed`, when Tack next starts.
 | 0       | Tack 0.1.0   | No `version` field                                           |
 | 1       | Tack 0.1.1, 0.2 | Added `version`                                           |
 | 2       | Tack 0.3     | Added `sort`, and `modified`, `starred` and `trashed` on notes |
-| 3       | Tack 1.0     | Added `check_updates`                                        |
+| 3       | Tack 1.0     | Added `check_updates`, and the colors `"Charcoal"` and `"Midnight"` |
 
 Reading an older version upgrades it in memory, and the next save writes the current version.
 Versions 0 to 2 need no conversion beyond that: every field added since has a default that

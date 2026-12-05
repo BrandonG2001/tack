@@ -31,7 +31,7 @@
     {
       "id": 3,
       "text": "Not edited since the upgrade to version 2",
-      "color": "Yellow",
+      "color": "Midnight",
       "open": false,
       "always_on_top": true,
       "rect": null,

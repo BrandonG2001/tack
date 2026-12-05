@@ -30,8 +30,11 @@ All notable changes to this project are documented here. The format is based on
 - **Check for updates** (off by default) in the list window: asks GitHub for the latest
   release at start and once a day, and shows a **Download** link to its page when it is newer.
   It uses the system's `curl` (or `wget`), so Tack carries no HTTPS library, and it never
-  downloads or installs anything. The setting is saved in the notes file, whose format is now
-  version 3 (see `docs/notes-format.md`); older Tack versions refuse a version 3 file.
+  downloads or installs anything.
+- Two dark note colors for dark themes, **Charcoal** and **Midnight**, with light toolbar text.
+  Every note color's toolbar text now meets the WCAG AA contrast level (tested).
+- The notes file format is now version 3 (see `docs/notes-format.md`), for the update setting
+  and the new colors; older Tack versions refuse a version 3 file instead of losing them.
 
 ### Changed
 
