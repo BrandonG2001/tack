@@ -81,6 +81,10 @@ All notable changes to this project are documented here. The format is based on
 
 ### Known issues
 
+- On Windows, while any note is pinned (**Pin**, always on top), the list window ignores
+  clicks and keys until the note is unpinned: Windows stops sending it redraw events, so its
+  contents never update. Note windows are not affected. To be fixed in the next release
+  candidate.
 - Screen readers see the list window but not the note windows, so a note's text cannot be
   read aloud yet: eframe 0.37 connects AccessKit to an app's first window only.
 
