@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::note::{NoteStore, Timestamp};
+use crate::note::NoteStore;
 use crate::storage::{self, StorageError, io_error};
 
 /// Folder next to the notes file that holds the backups.
@@ -34,45 +34,6 @@ pub struct Backup {
     pub path: PathBuf,
 }
 
-/// The day of `time` as `YYYY-MM-DD`, in UTC.
-///
-/// # Examples
-///
-/// ```
-/// use tack::backup::utc_date;
-/// use tack::note::Timestamp;
-///
-/// assert_eq!(utc_date(Timestamp::from_secs(0)), "1970-01-01");
-/// assert_eq!(utc_date(Timestamp::from_secs(951_782_400)), "2000-02-29");
-/// ```
-#[must_use]
-pub fn utc_date(time: Timestamp) -> String {
-    let (year, month, day) = civil_from_days(time.secs() / 86_400);
-    format!("{year:04}-{month:02}-{day:02}")
-}
-
-/// Year, month and day of the date `days` after 1970-01-01, in the proleptic Gregorian
-/// calendar. This is Howard Hinnant's well-known `civil_from_days` algorithm, specialized to
-/// dates after 1970 so unsigned arithmetic suffices.
-const fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    // Shift the epoch to 0000-03-01, so leap days fall at the end of each "year".
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
-    (year, month, day)
-}
-
 /// The backup folder for the notes file at `notes`.
 fn backup_dir(notes: &Path) -> PathBuf {
     notes.with_file_name(BACKUP_DIR)
@@ -95,7 +56,7 @@ fn backup_date(file_name: &str) -> Option<&str> {
 /// # Arguments
 ///
 /// * `notes` - The notes file
-/// * `today` - The current date, from [`utc_date`]
+/// * `today` - The current date, from [`crate::note::Timestamp::utc_date`]
 ///
 /// # Returns
 ///
@@ -187,14 +148,6 @@ mod tests {
         let notes = dir.path().join("notes.json");
         fs::write(&notes, text).expect("write notes");
         (dir, notes)
-    }
-
-    #[test]
-    fn dates_follow_the_calendar() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(utc_date(Timestamp::from_secs(1_700_000_000)), "2023-11-14");
-        assert_eq!(utc_date(Timestamp::from_secs(951_868_800)), "2000-03-01");
-        assert_eq!(utc_date(Timestamp::from_secs(1_798_761_599)), "2026-12-31");
     }
 
     #[test]

@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use crate::backup;
-use crate::note::Timestamp;
+use crate::note::{SECONDS_PER_DAY, Timestamp};
 use crate::storage::{self, StorageError};
 
 /// Outcome of the newest finished write, waiting to be picked up by the UI thread.
@@ -65,11 +65,11 @@ impl Saver {
                     let newest = queued.try_iter().last().unwrap_or(oldest);
                     // Copy yesterday's file before it is overwritten for the first time today.
                     let now = Timestamp::now();
-                    let today = now.secs() / 86_400;
+                    let today = now.secs() / SECONDS_PER_DAY;
                     let backup = if backed_up_day == Some(today) {
                         Ok(())
                     } else {
-                        backup::back_up_daily(&path, &backup::utc_date(now))
+                        backup::back_up_daily(&path, &now.utc_date())
                             .map(|_| backed_up_day = Some(today))
                     };
                     // A failed backup is reported, but never stops the save itself.

@@ -8,6 +8,7 @@ pub mod autostart;
 pub mod backup;
 pub mod editing;
 pub mod editor;
+pub mod error_log;
 pub mod export;
 pub mod import;
 pub mod markup;

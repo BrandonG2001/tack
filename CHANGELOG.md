@@ -14,6 +14,10 @@ All notable changes to this project are documented here. The format is based on
   accident.
 - Property tests (`proptest`, in `tests/text_properties.rs`) feed the markup styling, the
   edit commands and the Markdown conversion random notes, including multi-byte characters.
+- **Error log**: failed saves, startup problems, a missing tray and crashes are written to
+  `tack.log` next to the notes file, with the time. It never contains note text (a crash is
+  logged by its place in the code), repeats of the error on screen are not logged again, and
+  it is set aside as `tack.log.old` at 64 KB.
 
 ### Changed
 

@@ -21,6 +21,7 @@ use eframe::egui::{
 use crate::autostart::{self, Autostart};
 use crate::backup::{self, Backup};
 use crate::editor::{self, COMMANDS, EditCommand};
+use crate::error_log::ErrorLog;
 use crate::export;
 use crate::import;
 use crate::markup::MarkupTheme;
@@ -133,8 +134,11 @@ struct AppState {
     saver: Saver,
     /// When the oldest unsaved change happened.
     dirty_since: Option<Instant>,
-    /// Message shown at the top of the manager window.
+    /// Message shown at the top of the manager window. Set it with [`AppState::set_status`],
+    /// which also logs errors.
     status: Option<Status>,
+    /// Where errors are recorded.
+    log: ErrorLog,
     bold_family: Option<FontFamily>,
     markup: MarkupTheme,
     /// Placement each open window was created with. Kept fixed while the window is open so
@@ -255,6 +259,15 @@ impl TackApp {
         };
         // Notes trashed long enough ago are deleted for good; saving makes that stick.
         let purged = store.purge_trash(Timestamp::now()) > 0;
+        // Only one startup message fits on screen, but the log keeps every one.
+        let log = ErrorLog::beside(&data_path);
+        let status = status.map(Status::Error);
+        let startup_messages = [&status, &autostart_status, &tray_status];
+        for message in startup_messages.into_iter().flatten() {
+            match message {
+                Status::Info(message) | Status::Error(message) => log.record(message),
+            }
+        }
         Ok(Self {
             hide_on_start: start_hidden && tray.is_some(),
             state: Arc::new(RwLock::new(AppState {
@@ -262,10 +275,8 @@ impl TackApp {
                 saver,
                 // `bool::then` gives `Some(Instant::now())` when true, `None` when false.
                 dirty_since: purged.then(Instant::now),
-                status: status
-                    .map(Status::Error)
-                    .or(autostart_status)
-                    .or(tray_status),
+                status: status.or(autostart_status).or(tray_status),
+                log,
                 export_parent,
                 bold_family,
                 markup,
@@ -393,6 +404,19 @@ pub fn save_on_panic<T>(saver: &OnceLock<CrashSaver>, body: impl FnOnce() -> T) 
 }
 
 impl AppState {
+    /// Show `status` at the top of the list window, logging it if it is a new error.
+    ///
+    /// An error already on screen is not logged again, so a disk that keeps failing on every
+    /// save fills the log with one line, not hundreds.
+    fn set_status(&mut self, status: Status) {
+        if let Status::Error(message) = &status
+            && self.status.as_ref() != Some(&status)
+        {
+            self.log.record(message);
+        }
+        self.status = Some(status);
+    }
+
     /// Write any unsaved notes, then wait for the saver thread to finish writing.
     ///
     /// Used when the app ends, normally or by a crash. Errors are not shown: no window is left
@@ -423,7 +447,7 @@ impl AppState {
     fn maybe_save(&mut self, ctx: &Context) {
         match self.saver.latest_result() {
             Some(Err(error)) => {
-                self.status = Some(Status::Error(format!("Could not save notes: {error}")));
+                self.set_status(Status::Error(format!("Could not save notes: {error}")));
             }
             // The notes are safe now, so an older error no longer applies.
             Some(Ok(())) if matches!(self.status, Some(Status::Error(_))) => self.status = None,
@@ -492,7 +516,7 @@ impl AppState {
             self.mark_dirty();
         }
         let noun = |count: usize| if count == 1 { "note" } else { "notes" };
-        self.status = Some(match first_error {
+        let status = match first_error {
             None => Status::Info(format!("Imported {imported} {}.", noun(imported))),
             Some(error) => {
                 let others = match failed {
@@ -504,7 +528,8 @@ impl AppState {
                     noun(imported)
                 ))
             }
-        });
+        };
+        self.set_status(status);
     }
 
     /// Switch theme and repaint every window.
@@ -780,7 +805,7 @@ impl AppState {
             Ok(backups) => self.backups = backups,
             Err(error) => {
                 self.backups.clear();
-                self.status = Some(Status::Error(format!("Could not list backups: {error}")));
+                self.set_status(Status::Error(format!("Could not list backups: {error}")));
             }
         }
     }
@@ -792,7 +817,7 @@ impl AppState {
             return;
         };
         let restored = backup::restore(&self.data_path, chosen);
-        self.status = Some(match restored {
+        let status = match restored {
             Ok(mut store) => {
                 store.theme = self.store.theme;
                 store.zoom = self.store.zoom;
@@ -807,7 +832,8 @@ impl AppState {
                 Status::Info(message)
             }
             Err(error) => Status::Error(format!("Could not restore the backup: {error}")),
-        });
+        };
+        self.set_status(status);
     }
 
     /// Draw the trash part of the list window: backups, Empty trash and the trashed notes.
@@ -846,15 +872,14 @@ impl AppState {
 
     /// Write every note as a Markdown file into a new folder and report where.
     fn export_notes(&mut self) {
-        self.status = Some(
-            match export::export_markdown(&self.store, &self.export_parent) {
-                Ok((dir, count)) => {
-                    let noun = if count == 1 { "note" } else { "notes" };
-                    Status::Info(format!("Exported {count} {noun} to {}", dir.display()))
-                }
-                Err(error) => Status::Error(format!("Could not export notes: {error}")),
-            },
-        );
+        let status = match export::export_markdown(&self.store, &self.export_parent) {
+            Ok((dir, count)) => {
+                let noun = if count == 1 { "note" } else { "notes" };
+                Status::Info(format!("Exported {count} {noun} to {}", dir.display()))
+            }
+            Err(error) => Status::Error(format!("Could not export notes: {error}")),
+        };
+        self.set_status(status);
     }
 
     /// Turn starting with the computer on or off, showing an error if that fails.
@@ -865,7 +890,7 @@ impl AppState {
         match autostart::current_exe().and_then(|exe| autostart.set_enabled(enabled, &exe)) {
             Ok(()) => self.starts_with_computer = enabled,
             Err(error) => {
-                self.status = Some(Status::Error(format!(
+                self.set_status(Status::Error(format!(
                     "Could not change the startup setting: {error}"
                 )));
             }
@@ -1282,6 +1307,8 @@ mod tests {
             saver: Saver::spawn(PathBuf::new(), || {}).expect("saver thread"),
             dirty_since: None,
             status: None,
+            // An empty path cannot be opened, so tests never write a log.
+            log: ErrorLog::at(PathBuf::new()),
             export_parent: PathBuf::new(),
             bold_family: None,
             markup: AppTheme::Dark.markup_theme(None),
@@ -1427,6 +1454,24 @@ mod tests {
         assert!(state.dirty_since.is_none());
         assert!(matches!(state.saver.finish(), Some(Ok(()))));
         assert_eq!(storage::load(&path).expect("load"), state.store);
+    }
+
+    #[test]
+    fn new_errors_are_logged_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut state = state_with_notes(0);
+        state.log = ErrorLog::beside(&dir.path().join("notes.json"));
+        let disk_full = || Status::Error(String::from("Could not save notes: disk full"));
+
+        state.set_status(disk_full());
+        state.set_status(disk_full());
+        state.set_status(Status::Info(String::from("Exported 2 notes")));
+        state.set_status(disk_full());
+
+        let log = std::fs::read_to_string(state.log.path()).expect("log");
+        let lines: Vec<&str> = log.lines().collect();
+        assert_eq!(lines.len(), 2, "{log}");
+        assert!(lines.iter().all(|line| line.ends_with("disk full")));
     }
 
     #[test]

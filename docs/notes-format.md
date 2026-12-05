@@ -19,6 +19,7 @@ Other files in the same folder:
 | `notes.json.tmp`                   | The next version while it is being written; renamed over `notes.json` once flushed to disk |
 | `notes.json.corrupt`               | A `notes.json` that could not be parsed, moved aside at startup |
 | `tack.lock`                        | Held while Tack runs, so a second copy refuses to start    |
+| `tack.log`, `tack.log.old`         | Error log (never note text); set aside as `.old` at 64 KB |
 | `backups/notes-YYYY-MM-DD.json`    | Daily copies (UTC dates), the newest 7 kept                |
 | `backups/notes-before-restore.json`| The notes replaced by the last restore from a backup       |
 

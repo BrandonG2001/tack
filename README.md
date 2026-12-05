@@ -105,6 +105,10 @@ Once a day, before the first save, the notes file is copied to
 To go back to one, open **Trash**, pick the date under **Backup** and click **Restore**, then
 **Confirm**. The notes it replaces are saved as `backups/notes-before-restore.json` first.
 
+Errors (a failed save, a missing tray icon, a crash) are also written to `tack.log` next to
+the notes file, with the time in UTC. It never contains note text, and it is limited to
+64 KB plus one older `tack.log.old`.
+
 ## Building
 
 Requires Rust 1.95 or newer.
@@ -188,6 +192,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/backup.rs`   | Daily backups of the notes file and restoring them            |
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
+| `src/error_log.rs`| Error log (`tack.log`) next to the notes file                 |
 | `src/export.rs`   | Markdown export                                               |
 | `src/import.rs`   | Markdown import (dropped files)                               |
 | `src/markup.rs`   | Markup parser and text layout                                 |

@@ -62,6 +62,39 @@ impl Timestamp {
         self.0
     }
 
+    /// The day of this moment as `YYYY-MM-DD`, in UTC.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tack::note::Timestamp;
+    ///
+    /// assert_eq!(Timestamp::from_secs(0).utc_date(), "1970-01-01");
+    /// assert_eq!(Timestamp::from_secs(951_782_400).utc_date(), "2000-02-29");
+    /// ```
+    #[must_use]
+    pub fn utc_date(self) -> String {
+        let (year, month, day) = civil_from_days(self.0 / SECONDS_PER_DAY);
+        format!("{year:04}-{month:02}-{day:02}")
+    }
+
+    /// This moment as `YYYY-MM-DD HH:MM:SS UTC`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tack::note::Timestamp;
+    ///
+    /// let time = Timestamp::from_secs(1_798_761_599);
+    /// assert_eq!(time.utc_date_time(), "2026-12-31 23:59:59 UTC");
+    /// ```
+    #[must_use]
+    pub fn utc_date_time(self) -> String {
+        let seconds = self.0 % SECONDS_PER_DAY;
+        let (hour, minute, second) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+        format!("{} {hour:02}:{minute:02}:{second:02} UTC", self.utc_date())
+    }
+
     /// How long before `now` this moment was, in words.
     ///
     /// # Examples
@@ -90,6 +123,31 @@ impl Timestamp {
         let plural = if count == 1 { "" } else { "s" };
         format!("{count} {unit}{plural} ago")
     }
+}
+
+/// Seconds in a day; Unix time has no leap seconds, so every day has exactly this many.
+pub(crate) const SECONDS_PER_DAY: u64 = 86_400;
+
+/// Year, month and day of the date `days` after 1970-01-01, in the proleptic Gregorian
+/// calendar. This is Howard Hinnant's well-known `civil_from_days` algorithm, specialized to
+/// dates after 1970 so unsigned arithmetic suffices.
+const fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    // Shift the epoch to 0000-03-01, so leap days fall at the end of each "year".
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + if month <= 2 { 1 } else { 0 };
+    (year, month, day)
 }
 
 /// Accent color of a note.
@@ -609,6 +667,17 @@ impl NoteStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_follow_the_calendar() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        let date = |seconds| Timestamp::from_secs(seconds).utc_date();
+        assert_eq!(date(1_700_000_000), "2023-11-14");
+        assert_eq!(date(951_868_800), "2000-03-01");
+        assert_eq!(date(1_798_761_599), "2026-12-31");
+        let midnight = Timestamp::from_secs(1_798_761_600);
+        assert_eq!(midnight.utc_date_time(), "2027-01-01 00:00:00 UTC");
+    }
 
     fn note_with(text: &str) -> Note {
         let mut store = NoteStore::default();

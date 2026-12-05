@@ -3,7 +3,7 @@
 // Release builds on Windows are GUI apps: do not open a console window next to them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context as _, anyhow};
@@ -11,6 +11,7 @@ use eframe::egui::{self, ViewportBuilder};
 // The binary is its own crate, so it reaches the library by the package name `tack`.
 use tack::app::{APP_ID, APP_NAME, TackApp, app_icon, save_on_panic};
 use tack::autostart::HIDDEN_ARG;
+use tack::error_log::ErrorLog;
 use tack::note::NoteStore;
 use tack::storage::{self, StorageError};
 
@@ -50,15 +51,36 @@ fn native_options(viewport: ViewportBuilder) -> eframe::NativeOptions {
     }
 }
 
+/// Find the notes, set up the error log, then run Tack, logging the error that stops it.
+///
+/// # Errors
+///
+/// Returns an error if the notes folder cannot be found, or as [`start`] does.
+fn run() -> anyhow::Result<()> {
+    let data_path = storage::data_file_path().context("locating the notes file")?;
+    let log = ErrorLog::beside(&data_path);
+    log_crashes(log.clone());
+    start(data_path).inspect_err(|error| log.record(&format!("{error:#}")))
+}
+
+/// Record every crash in `log`, then report it as Rust normally does (on stderr).
+fn log_crashes(log: ErrorLog) {
+    // `take_hook` returns the current panic handler, so the new one can still call it.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log.record_panic(info);
+        report(info);
+    }));
+}
+
 /// Lock the data folder, load the notes and run the GUI until it is closed.
 ///
 /// # Errors
 ///
 /// Returns an error if another copy is running, the notes cannot be read, or the GUI fails.
-fn run() -> anyhow::Result<()> {
-    let data_path = storage::data_file_path().context("locating the notes file")?;
-    // `_instance` is held until `run` returns; the leading underscore only silences the unused
-    // variable lint. A bare `_` would drop (and unlock) it immediately.
+fn start(data_path: PathBuf) -> anyhow::Result<()> {
+    // `_instance` is held until `start` returns; the leading underscore only silences the
+    // unused variable lint. A bare `_` would drop (and unlock) it immediately.
     let _instance = storage::lock_single_instance(&data_path)?;
     let (store, status) = load_notes(&data_path)?;
     // Set by the "start with the computer" entry, so Tack starts in the tray.
