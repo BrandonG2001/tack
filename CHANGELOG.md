@@ -41,7 +41,7 @@ All notable changes to this project are documented here. The format is based on
   the focused note, Delete moves it to the trash and focuses the next one, Escape leaves Trash
   or Settings, and the list scrolls to the note the keyboard reaches. A test opens every view,
   drop-down and menu and checks that each control has an accessible name.
-- **Screen readers** (Narrator, NVDA, Orca) can now read and operate Tack's windows: the
+- **Screen readers** (Narrator, NVDA, Orca) can now read and operate the list window: the
   release build includes egui's AccessKit support, which the GUI tests had checked but the app
   had left out. It adds 0.4 MB to the Windows binary and 1.5 MB to the Linux one.
 - Two dark note colors for dark themes, **Charcoal** and **Midnight**, with light toolbar text.
@@ -75,6 +75,11 @@ All notable changes to this project are documented here. The format is based on
   inserted markers back out.
 - Markdown import no longer drops a note's final newline or a backslash that really ends a
   line (such as `C:\dir\`), and reads tab-indented list items as lists.
+
+### Known issues
+
+- Screen readers see the list window but not the note windows, so a note's text cannot be
+  read aloud yet: eframe 0.37 connects AccessKit to an app's first window only.
 
 ## [0.3.0] - 2026-12-04
 

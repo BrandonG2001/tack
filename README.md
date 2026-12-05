@@ -147,7 +147,8 @@ quits.
 ### Keyboard
 
 The list window works from the keyboard alone: **Tab** moves between the controls, and every
-control has a name for screen readers, which the tests check in every view.
+control has a name for screen readers, which the tests check in every view. Screen readers
+cannot read the note windows yet, as the GUI library connects them to the list window only.
 
 | Action                                  | Keys                                 |
 |-----------------------------------------|--------------------------------------|
