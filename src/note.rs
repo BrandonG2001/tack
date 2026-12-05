@@ -1,7 +1,7 @@
 //! The persisted note data model.
 
 use std::borrow::Cow;
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::Color32;
@@ -12,6 +12,9 @@ use crate::theme::AppTheme;
 
 /// Title shown for notes without any text.
 const UNTITLED: &str = "Untitled note";
+
+/// Days a note stays in the trash before it is deleted for good.
+pub const TRASH_DAYS: u64 = 30;
 
 /// Maximum number of characters kept in a note title.
 const MAX_TITLE_CHARS: usize = 48;
@@ -180,6 +183,9 @@ pub struct Note {
     /// Whether the note is listed above the others in the list window.
     #[serde(default)]
     pub starred: bool,
+    /// When the note was moved to the trash; `None` if it is not in the trash.
+    #[serde(default)]
+    pub trashed: Option<Timestamp>,
 }
 
 impl Note {
@@ -322,7 +328,8 @@ pub struct ListedNote<'a> {
 /// Version of the notes file format written by this build.
 ///
 /// Bump it whenever the format changes in a way older builds cannot read, and convert older
-/// files in [`NoteStore::upgrade_format`]. Version 2 added `modified`, `starred` and `sort`.
+/// files in [`NoteStore::upgrade_format`]. Version 2 added `modified`, `starred`, `trashed` and
+/// `sort`.
 pub const FORMAT_VERSION: u32 = 2;
 
 /// Everything that is persisted to disk.
@@ -371,6 +378,7 @@ impl NoteStore {
     ///
     /// Versions 0 (files from before versioning) and 1 need no conversion: version 1 only
     /// added the version number, and the fields added by version 2 default to "never edited",
+    /// "not in the trash",
     /// "not starred" and "last edited" order. So only the version number changes.
     ///
     /// # Errors
@@ -410,6 +418,7 @@ impl NoteStore {
             // A new note counts as just edited, so it shows at the top of the list.
             modified: Some(Timestamp::now()),
             starred: false,
+            trashed: None,
         });
         id
     }
@@ -437,15 +446,7 @@ impl NoteStore {
     /// ```
     #[must_use]
     pub fn listed(&self, query: &str) -> Vec<ListedNote<'_>> {
-        let mut listed: Vec<ListedNote<'_>> = self
-            .notes
-            .iter()
-            .filter(|note| note.matches(query))
-            .map(|note| ListedNote {
-                note,
-                title: note.title(),
-            })
-            .collect();
+        let mut listed = self.listed_where(|note| note.trashed.is_none() && note.matches(query));
         // `sort_by` is stable (ties keep creation order). `true > false`, so comparing
         // `right` to `left` puts starred notes first.
         listed.sort_by(|left, right| {
@@ -456,6 +457,125 @@ impl NoteStore {
                 .then_with(|| self.sort.compare(left, right))
         });
         listed
+    }
+
+    /// The notes in the trash, most recently trashed first.
+    #[must_use]
+    pub fn trashed(&self) -> Vec<ListedNote<'_>> {
+        let mut trashed = self.listed_where(|note| note.trashed.is_some());
+        // `Reverse` flips the order (like `reverse=True` in Python), for newest first.
+        trashed.sort_by_key(|entry| Reverse(entry.note.trashed));
+        trashed
+    }
+
+    /// The notes for which `keep` holds, in creation order, with their titles.
+    fn listed_where(&self, keep: impl Fn(&Note) -> bool) -> Vec<ListedNote<'_>> {
+        self.notes
+            .iter()
+            .filter(|note| keep(note))
+            .map(|note| ListedNote {
+                note,
+                title: note.title(),
+            })
+            .collect()
+    }
+
+    /// How many notes are in the trash.
+    #[must_use]
+    pub fn trash_len(&self) -> usize {
+        self.notes
+            .iter()
+            .filter(|note| note.trashed.is_some())
+            .count()
+    }
+
+    /// The notes not in the trash, in creation order.
+    pub fn active(&self) -> impl Iterator<Item = &Note> {
+        self.notes.iter().filter(|note| note.trashed.is_none())
+    }
+
+    /// Move a note to the trash, closing its window.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The note to trash
+    /// * `now` - The current time, from which the note is kept for [`TRASH_DAYS`]
+    ///
+    /// # Returns
+    ///
+    /// Whether the note's window was open, so that undoing can reopen it; `None` if there is
+    /// no such note.
+    pub fn trash(&mut self, id: NoteId, now: Timestamp) -> Option<bool> {
+        let note = self.get_mut(id)?;
+        note.trashed = Some(now);
+        Some(std::mem::replace(&mut note.open, false))
+    }
+
+    /// Take a note back out of the trash.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The note to restore
+    /// * `open` - Whether to open its window
+    ///
+    /// # Returns
+    ///
+    /// `true` if the note existed.
+    pub fn restore(&mut self, id: NoteId, open: bool) -> bool {
+        let Some(note) = self.get_mut(id) else {
+            return false;
+        };
+        note.trashed = None;
+        note.open = open;
+        true
+    }
+
+    /// Delete every note in the trash for good.
+    ///
+    /// # Returns
+    ///
+    /// How many notes were deleted.
+    pub fn empty_trash(&mut self) -> usize {
+        self.remove_where(|note| note.trashed.is_some())
+    }
+
+    /// Delete for good the notes that have been in the trash for [`TRASH_DAYS`] or more.
+    ///
+    /// # Arguments
+    ///
+    /// * `now` - The current time
+    ///
+    /// # Returns
+    ///
+    /// How many notes were deleted.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tack::note::{NoteStore, TRASH_DAYS, Timestamp};
+    ///
+    /// let day = 24 * 60 * 60;
+    /// let mut store = NoteStore::default();
+    /// let id = store.create_note();
+    /// store.trash(id, Timestamp::from_secs(0));
+    /// assert_eq!(store.purge_trash(Timestamp::from_secs((TRASH_DAYS - 1) * day)), 0);
+    /// assert_eq!(store.purge_trash(Timestamp::from_secs(TRASH_DAYS * day)), 1);
+    /// ```
+    pub fn purge_trash(&mut self, now: Timestamp) -> usize {
+        const KEEP_SECONDS: u64 = TRASH_DAYS * 24 * 60 * 60;
+        // Time in the trash, which is 0 if the clock moved back: such notes are kept.
+        self.remove_where(|note| {
+            note.trashed
+                .is_some_and(|trashed| now.0.saturating_sub(trashed.0) >= KEEP_SECONDS)
+        })
+    }
+
+    /// Delete every note for which `doomed` holds, returning how many there were.
+    fn remove_where(&mut self, doomed: impl Fn(&Note) -> bool) -> usize {
+        let before = self.notes.len();
+        // `retain` keeps the notes for which the closure returns `true`, in one pass.
+        self.notes.retain(|note| !doomed(note));
+        before - self.notes.len()
     }
 
     /// Find a note by id.
@@ -475,9 +595,7 @@ impl NoteStore {
     ///
     /// `true` if the note existed.
     pub fn remove(&mut self, id: NoteId) -> bool {
-        let before = self.notes.len();
-        self.notes.retain(|note| note.id != id);
-        self.notes.len() != before
+        self.remove_where(|note| note.id == id) > 0
     }
 }
 
@@ -655,6 +773,39 @@ mod tests {
         assert_eq!(ago(10 * 86_400), "10 days ago");
         // A time after `now` (clock changed) reads as just now.
         assert_eq!(Timestamp::from_secs(1_000_100).ago(now), "just now");
+    }
+
+    #[test]
+    fn trashed_notes_leave_the_list_and_come_back() {
+        let mut store = store_of(&[
+            ("a", NoteColor::Yellow, Some(1)),
+            ("b", NoteColor::Yellow, Some(2)),
+        ]);
+        let [first, second] = [store.notes[0].id, store.notes[1].id];
+        store.notes[1].open = false;
+
+        assert_eq!(store.trash(first, Timestamp::from_secs(10)), Some(true));
+        assert_eq!(store.trash(second, Timestamp::from_secs(20)), Some(false));
+        assert!(!store.notes[0].open);
+        assert!(store.listed("").is_empty() && store.active().next().is_none());
+        let trashed: Vec<_> = store.trashed().iter().map(|entry| entry.note.id).collect();
+        assert_eq!(trashed, [second, first]);
+
+        assert!(store.restore(first, true));
+        assert_eq!(listed_texts(&store, ""), ["a"]);
+        assert!(store.notes[0].open);
+        assert_eq!(store.trash_len(), 1);
+        assert_eq!(store.empty_trash(), 1);
+        assert_eq!(store.notes.len(), 1);
+    }
+
+    #[test]
+    fn purge_keeps_notes_when_the_clock_moved_back() {
+        let mut store = store_of(&[("a", NoteColor::Yellow, None)]);
+        let id = store.notes[0].id;
+        store.trash(id, Timestamp::from_secs(1_000_000_000));
+        assert_eq!(store.purge_trash(Timestamp::from_secs(5)), 0);
+        assert_eq!(store.trash(NoteId(999), Timestamp::from_secs(0)), None);
     }
 
     #[test]

@@ -14,12 +14,15 @@ All notable changes to this project are documented here. The format is based on
 - **Sorting** in the list window by last edited (default), title, color or creation order,
   and a **Star** button that keeps a note at the top. Hovering a note shows when it was last
   edited.
+- **Trash with undo**: Delete moves a note to the trash in one click, with an Undo link.
+  The Trash view restores notes or deletes them for good (Delete then Confirm, or Empty
+  trash); notes are deleted for good 30 days after they were trashed. Export skips the trash.
 
 ### Changed
 
-- Notes file format version 2 adds the last-edited time, the star and the sort order.
-  Version 1 files are upgraded on load; Tack 0.2 refuses version 2 files instead of dropping
-  the new fields. A version 1 file is kept in `tests/fixtures` to test the upgrade.
+- Notes file format version 2 adds the last-edited time, the star, the trash time and the
+  sort order. Version 1 files are upgraded on load; Tack 0.2 refuses version 2 files instead
+  of dropping the new fields. A version 1 file is kept in `tests/fixtures` to test the upgrade.
 - Closing the list window now hides every window and keeps Tack running in the tray. Quit
   from the tray menu to exit. Without a tray icon, closing still quits.
 

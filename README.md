@@ -32,8 +32,10 @@ Type in the **Search notes** box to show only notes containing that text (case i
 The picker next to it sorts the list by last edited (the default), title, color or creation
 order; **Star** keeps a note at the top whatever the order. Hover over a note to see when it
 was last edited.
-Deleting a note from the list takes two clicks (Delete, then Confirm). If you close a note
-that has no text, it is deleted automatically. **Gather** moves every open note next to the
+**Delete** moves a note to the trash, with an **Undo** link right after. **Trash** at the bottom
+lists deleted notes to restore them or delete them for good (Delete, then Confirm; **Empty
+trash** works the same way); notes are deleted for good 30 days after they were trashed.
+Closing a note that has no text deletes it right away. **Gather** moves every open note next to the
 list window, which brings back notes left off-screen after unplugging a monitor. **Export** (at
 the bottom) saves every note as a Markdown file in a new `Tack export` folder in your
 Documents folder; underline becomes `<u>...</u>` since Markdown has no underline syntax.

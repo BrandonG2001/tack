@@ -309,7 +309,7 @@ mod tests {
             store
                 .notes
                 .iter()
-                .all(|note| note.modified.is_none() && !note.starred)
+                .all(|note| note.modified.is_none() && !note.starred && note.trashed.is_none())
         );
         assert_eq!(store.sort, crate::note::NoteSort::LastEdited);
         // `serde_json::Value` is a parsed JSON document, like Python's `json.loads` result.

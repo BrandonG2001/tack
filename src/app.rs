@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Button, Color32, Context, FontFamily, Frame, IconData, Id, Key, KeyboardShortcut,
-    Layout, Margin, Modifiers, Pos2, RichText, Sense, Stroke, TextEdit, Ui, Vec2, ViewportBuilder,
-    ViewportCommand, ViewportId, WindowLevel,
+    Layout, Margin, Modifiers, Pos2, Response, RichText, Sense, Stroke, TextEdit, Ui, Vec2,
+    ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
 };
 
 use crate::autostart::{self, Autostart};
@@ -22,7 +22,7 @@ use crate::editor::{self, COMMANDS, EditCommand};
 use crate::export;
 use crate::markup::MarkupTheme;
 use crate::note::{
-    ListedNote, Note, NoteColor, NoteId, NoteSort, NoteStore, Timestamp, WindowRect,
+    ListedNote, Note, NoteColor, NoteId, NoteSort, NoteStore, TRASH_DAYS, Timestamp, WindowRect,
 };
 use crate::saver::Saver;
 use crate::storage;
@@ -71,17 +71,42 @@ const TOOLBAR_TEXT: Color32 = Color32::from_gray(25);
 /// How strongly the note accent tints the note body.
 const BODY_TINT: f32 = 0.08;
 
-/// What the user did to a row in the manager list.
+/// What the user did in the list window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RowAction {
+enum ListAction {
     /// Open the note, or bring its window to the front.
     Open(NoteId),
-    /// First click on delete: ask for confirmation.
-    ArmDelete(NoteId),
-    /// Confirmed delete.
-    Delete(NoteId),
     /// Star the note (list it first), or unstar it.
     ToggleStar(NoteId),
+    /// Move the note to the trash.
+    Trash(NoteId),
+    /// Take the note just trashed back out of the trash.
+    Undo,
+    /// Take a note out of the trash, closed.
+    Restore(NoteId),
+    /// Delete a trashed note for good: the first click asks for confirmation.
+    Delete(NoteId),
+    /// Delete every trashed note for good: the first click asks for confirmation.
+    EmptyTrash,
+    /// Switch between the notes and the trash.
+    ShowTrash(bool),
+}
+
+/// A delete for good that is waiting for its confirming second click.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Confirm {
+    /// Delete one note.
+    Delete(NoteId),
+    /// Empty the trash.
+    EmptyTrash,
+}
+
+/// The note most recently moved to the trash, for Undo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrashedNote {
+    id: NoteId,
+    /// Whether its window was open, so Undo can reopen it.
+    was_open: bool,
 }
 
 /// A message shown at the top of the manager window.
@@ -107,8 +132,12 @@ struct AppState {
     /// Placement each open window was created with. Kept fixed while the window is open so
     /// egui never fights the user by re-sending stale positions.
     spawn_rects: HashMap<NoteId, Option<WindowRect>>,
-    /// Note awaiting delete confirmation.
-    pending_delete: Option<NoteId>,
+    /// Delete for good awaiting its second click.
+    confirming: Option<Confirm>,
+    /// The note most recently trashed, offered for Undo until it leaves the trash.
+    undo: Option<TrashedNote>,
+    /// Whether the list window shows the trash instead of the notes.
+    show_trash: bool,
     /// Folder in which Markdown exports are created.
     export_parent: PathBuf,
     /// Text typed into the manager search box.
@@ -173,7 +202,7 @@ impl TackApp {
     /// Returns an error if the background saver thread cannot be started.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
-        store: NoteStore,
+        mut store: NoteStore,
         data_path: PathBuf,
         status: Option<String>,
         start_hidden: bool,
@@ -210,12 +239,15 @@ impl TackApp {
             Some(Err(error)) => (false, Some(Status::Error(error.to_string()))),
             None => (false, None),
         };
+        // Notes trashed long enough ago are deleted for good; saving makes that stick.
+        let purged = store.purge_trash(Timestamp::now()) > 0;
         Ok(Self {
             hide_on_start: start_hidden && tray.is_some(),
             state: Arc::new(RwLock::new(AppState {
                 store,
                 saver,
-                dirty_since: None,
+                // `bool::then` gives `Some(Instant::now())` when true, `None` when false.
+                dirty_since: purged.then(Instant::now),
                 status: status
                     .map(Status::Error)
                     .or(autostart_status)
@@ -224,7 +256,9 @@ impl TackApp {
                 bold_family,
                 markup,
                 spawn_rects: HashMap::new(),
-                pending_delete: None,
+                confirming: None,
+                undo: None,
+                show_trash: false,
                 search: String::new(),
                 quitting: false,
                 autostart,
@@ -413,10 +447,12 @@ impl AppState {
     fn manager_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         // The footer is laid out first so the note list cannot push it out of the window.
-        let has_notes = !self.store.notes.is_empty();
+        let has_notes = self.store.active().next().is_some();
         let has_autostart = self.autostart.is_some();
         let mut starts_with_computer = self.starts_with_computer;
-        let (_, export) = egui::Panel::bottom("manager_footer")
+        let show_trash = self.show_trash;
+        let trash_label = format!("Trash ({})", self.store.trash_len());
+        let (_, (export, toggle_trash)) = egui::Panel::bottom("manager_footer")
             .show(ui, |ui| {
                 if has_autostart {
                     ui.checkbox(&mut starts_with_computer, "Start with computer")
@@ -426,15 +462,25 @@ impl AppState {
                     ui,
                     |ui| ui.weak("Ctrl+scroll to zoom"),
                     |ui| {
-                        ui.add_enabled(has_notes, Button::new("Export").small())
+                        // Right to left: Export is drawn first, so it sits at the far right.
+                        let export = ui
+                            .add_enabled(has_notes, Button::new("Export").small())
                             .on_hover_text("Save every note as a Markdown file in Documents")
-                            .clicked()
+                            .clicked();
+                        let trash = ui
+                            .add(Button::selectable(show_trash, trash_label).small())
+                            .on_hover_text("Show deleted notes")
+                            .clicked();
+                        (export, trash)
                     },
                 )
             })
             .inner;
         if export {
             self.export_notes();
+        }
+        if toggle_trash {
+            self.apply_list_action(&ctx, ListAction::ShowTrash(!show_trash));
         }
         if starts_with_computer != self.starts_with_computer {
             self.set_starts_with_computer(starts_with_computer);
@@ -491,56 +537,118 @@ impl AppState {
                 }
                 None => {}
             }
-            let mut sort = self.store.sort;
-            if self.store.notes.is_empty() {
-                ui.weak("No notes yet. Click \"+ New note\" or press Ctrl+N.");
+            let action = if self.show_trash {
+                self.trash_ui(ui)
             } else {
-                // Right to left: the sort picker takes its width, the search box the rest. The
-                // `horizontal` row limits it to one line; alone it would fill the window height.
-                ui.horizontal(|ui| {
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        egui::ComboBox::from_id_salt("sort")
-                            .selected_text(sort.label())
-                            .show_ui(ui, |ui| {
-                                for option in NoteSort::ALL {
-                                    ui.selectable_value(&mut sort, option, option.label());
-                                }
-                            })
-                            .response
-                            .on_hover_text("Order of the list (starred notes come first)")
-                            .accessible_name("Sort notes");
-                        ui.add(
-                            TextEdit::singleline(&mut self.search)
-                                .hint_text("Search notes")
-                                .desired_width(ui.available_width()),
-                        )
-                        .accessible_name("Search notes");
-                    });
-                });
-            }
-            // Lowercased once per frame; each note is then compared without allocating.
-            let query = self.search.trim().to_lowercase();
-            let now = Timestamp::now();
-            let mut action = None;
-            egui::ScrollArea::vertical()
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    let listed = self.store.listed(&query);
-                    for entry in &listed {
-                        action = note_row(ui, entry, self.pending_delete, now).or(action);
-                    }
-                    if listed.is_empty() && !self.store.notes.is_empty() {
-                        ui.weak("No matching notes.");
-                    }
-                });
+                self.notes_ui(ui, has_notes)
+            };
             if let Some(action) = action {
-                self.apply_row_action(&ctx, action);
-            }
-            if sort != self.store.sort {
-                self.store.sort = sort;
-                self.mark_dirty();
+                self.apply_list_action(&ctx, action);
             }
         });
+    }
+
+    /// Draw the notes part of the list window: Undo, search, sort and the notes.
+    ///
+    /// # Returns
+    ///
+    /// The action the user chose, if any.
+    fn notes_ui(&mut self, ui: &mut Ui, has_notes: bool) -> Option<ListAction> {
+        let mut action = None;
+        let undoable = self
+            .undo
+            .and_then(|undo| self.store.get(undo.id))
+            .filter(|note| note.trashed.is_some());
+        if let Some(note) = undoable {
+            let (_, undo) = egui::Sides::new().shrink_left().truncate().show(
+                ui,
+                |ui| ui.label(format!("Moved \"{}\" to the trash.", note.title())),
+                |ui| ui.small_button("Undo").clicked(),
+            );
+            if undo {
+                action = Some(ListAction::Undo);
+            }
+        }
+        let mut sort = self.store.sort;
+        if has_notes {
+            // Right to left: the sort picker takes its width, the search box the rest. The
+            // `horizontal` row limits it to one line; alone it would fill the window height.
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    egui::ComboBox::from_id_salt("sort")
+                        .selected_text(sort.label())
+                        .show_ui(ui, |ui| {
+                            for option in NoteSort::ALL {
+                                ui.selectable_value(&mut sort, option, option.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("Order of the list (starred notes come first)")
+                        .accessible_name("Sort notes");
+                    ui.add(
+                        TextEdit::singleline(&mut self.search)
+                            .hint_text("Search notes")
+                            .desired_width(ui.available_width()),
+                    )
+                    .accessible_name("Search notes");
+                });
+            });
+        } else {
+            ui.weak("No notes yet. Click \"+ New note\" or press Ctrl+N.");
+        }
+        // Lowercased once per frame; each note is then compared without allocating.
+        let query = self.search.trim().to_lowercase();
+        let now = Timestamp::now();
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let listed = self.store.listed(&query);
+                for entry in &listed {
+                    action = note_row(ui, entry, now).or(action);
+                }
+                if listed.is_empty() && has_notes {
+                    ui.weak("No matching notes.");
+                }
+            });
+        if sort != self.store.sort {
+            self.store.sort = sort;
+            self.mark_dirty();
+        }
+        action
+    }
+
+    /// Draw the trash part of the list window: Empty trash and the trashed notes.
+    ///
+    /// # Returns
+    ///
+    /// The action the user chose, if any.
+    fn trash_ui(&self, ui: &mut Ui) -> Option<ListAction> {
+        let trashed = self.store.trashed();
+        let mut action = None;
+        let (_, empty) = egui::Sides::new().show(
+            ui,
+            |ui| ui.weak(format!("Deleted for good after {TRASH_DAYS} days.")),
+            |ui| {
+                let label = confirm_label(ui, "Empty trash", self.confirming, Confirm::EmptyTrash);
+                ui.add_enabled(!trashed.is_empty(), Button::new(label).small())
+                    .clicked()
+            },
+        );
+        if empty {
+            action = Some(ListAction::EmptyTrash);
+        }
+        let now = Timestamp::now();
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                for entry in &trashed {
+                    action = trash_row(ui, entry, self.confirming, now).or(action);
+                }
+                if trashed.is_empty() {
+                    ui.weak("The trash is empty.");
+                }
+            });
+        action
     }
 
     /// Write every note as a Markdown file into a new folder and report where.
@@ -632,11 +740,12 @@ impl AppState {
         }
     }
 
-    /// Apply a click from the manager list.
-    fn apply_row_action(&mut self, ctx: &Context, action: RowAction) {
-        self.pending_delete = None;
+    /// Apply a click from the list window.
+    fn apply_list_action(&mut self, ctx: &Context, action: ListAction) {
+        // Any click other than the confirming one cancels a pending delete for good.
+        let confirming = self.confirming.take();
         match action {
-            RowAction::Open(id) => {
+            ListAction::Open(id) => {
                 if let Some(note) = self.store.get_mut(id) {
                     if note.open {
                         ctx.send_viewport_cmd_to(note_viewport_id(id), ViewportCommand::Focus);
@@ -646,17 +755,40 @@ impl AppState {
                     }
                 }
             }
-            RowAction::ArmDelete(id) => self.pending_delete = Some(id),
-            RowAction::Delete(id) => {
-                self.store.remove(id);
-                self.mark_dirty();
-            }
-            RowAction::ToggleStar(id) => {
+            ListAction::ToggleStar(id) => {
                 if let Some(note) = self.store.get_mut(id) {
                     note.starred = !note.starred;
                     self.mark_dirty();
                 }
             }
+            ListAction::Trash(id) => {
+                if let Some(was_open) = self.store.trash(id, Timestamp::now()) {
+                    self.undo = Some(TrashedNote { id, was_open });
+                    self.mark_dirty();
+                }
+            }
+            ListAction::Undo => {
+                // `take` empties `self.undo` and hands back what it held.
+                if let Some(TrashedNote { id, was_open }) = self.undo.take() {
+                    self.store.restore(id, was_open);
+                    self.mark_dirty();
+                }
+            }
+            ListAction::Restore(id) => {
+                self.store.restore(id, false);
+                self.mark_dirty();
+            }
+            ListAction::Delete(id) if confirming == Some(Confirm::Delete(id)) => {
+                self.store.remove(id);
+                self.mark_dirty();
+            }
+            ListAction::Delete(id) => self.confirming = Some(Confirm::Delete(id)),
+            ListAction::EmptyTrash if confirming == Some(Confirm::EmptyTrash) => {
+                self.store.empty_trash();
+                self.mark_dirty();
+            }
+            ListAction::EmptyTrash => self.confirming = Some(Confirm::EmptyTrash),
+            ListAction::ShowTrash(show) => self.show_trash = show,
         }
     }
 
@@ -826,43 +958,58 @@ fn toolbar(ui: &mut Ui, note: &mut Note, changed: &mut bool) -> Option<EditComma
     command
 }
 
-/// Draw one row of the manager list.
+/// Draw the small color bar at the start of a list row.
+fn color_swatch(ui: &mut Ui, color: NoteColor) {
+    let (swatch, _) = ui.allocate_exact_size(egui::vec2(6.0, 18.0), Sense::hover());
+    ui.painter().rect_filled(swatch, 2.0, color.accent());
+}
+
+/// Add a tooltip such as "Edited 5 minutes ago" to `response` when `when` is known.
+fn age_tooltip(
+    response: Response,
+    verb: &str,
+    when: Option<Timestamp>,
+    now: Timestamp,
+) -> Response {
+    match when {
+        // `on_hover_ui` builds the text only while hovered, not for every row every frame.
+        Some(when) => response.on_hover_ui(|ui| {
+            ui.label(format!("{verb} {}", when.ago(now)));
+        }),
+        None => response,
+    }
+}
+
+/// The label of a button that deletes for good: `text`, or a red "Confirm" while `action` is
+/// waiting for its second click.
+fn confirm_label(ui: &Ui, text: &str, confirming: Option<Confirm>, action: Confirm) -> RichText {
+    if confirming == Some(action) {
+        RichText::new("Confirm").color(ui.visuals().error_fg_color)
+    } else {
+        RichText::new(text)
+    }
+}
+
+/// Draw one row of the notes list.
 ///
 /// # Returns
 ///
 /// The action the user triggered on this row, if any.
-fn note_row(
-    ui: &mut Ui,
-    entry: &ListedNote<'_>,
-    pending_delete: Option<NoteId>,
-    now: Timestamp,
-) -> Option<RowAction> {
+fn note_row(ui: &mut Ui, entry: &ListedNote<'_>, now: Timestamp) -> Option<ListAction> {
     let note = entry.note;
-    let confirming = pending_delete == Some(note.id);
     let (open, (star, delete)) = egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
-            let (swatch, _) = ui.allocate_exact_size(egui::vec2(6.0, 18.0), Sense::hover());
-            ui.painter().rect_filled(swatch, 2.0, note.color.accent());
-            let title = Button::selectable(note.open, entry.title.as_ref()).truncate();
-            let response = ui.add(title);
-            // `on_hover_ui` builds the text only while hovered, not for every row every frame.
-            let response = match note.modified {
-                Some(modified) => response.on_hover_ui(|ui| {
-                    ui.label(format!("Edited {}", modified.ago(now)));
-                }),
-                None => response,
-            };
-            response.clicked()
+            color_swatch(ui, note.color);
+            let title = ui.add(Button::selectable(note.open, entry.title.as_ref()).truncate());
+            age_tooltip(title, "Edited", note.modified, now).clicked()
         },
         |ui| {
-            let label = if confirming {
-                RichText::new("Confirm").color(ui.visuals().error_fg_color)
-            } else {
-                RichText::new("Delete")
-            };
             // Right to left: Delete is drawn first, so it sits at the far right.
-            let delete = ui.small_button(label).clicked();
+            let delete = ui
+                .small_button("Delete")
+                .on_hover_text("Move to the trash")
+                .clicked();
             let star = ui
                 .add(Button::selectable(note.starred, "Star").small())
                 .on_hover_text("List this note first")
@@ -870,12 +1017,47 @@ fn note_row(
             (star, delete)
         },
     );
-    match (open, star, delete, confirming) {
-        (_, _, true, true) => Some(RowAction::Delete(note.id)),
-        (_, _, true, false) => Some(RowAction::ArmDelete(note.id)),
-        (_, true, false, _) => Some(RowAction::ToggleStar(note.id)),
-        (true, false, false, _) => Some(RowAction::Open(note.id)),
-        (false, false, false, _) => None,
+    match (open, star, delete) {
+        (_, _, true) => Some(ListAction::Trash(note.id)),
+        (_, true, false) => Some(ListAction::ToggleStar(note.id)),
+        (true, false, false) => Some(ListAction::Open(note.id)),
+        (false, false, false) => None,
+    }
+}
+
+/// Draw one row of the trash list.
+///
+/// # Returns
+///
+/// The action the user triggered on this row, if any.
+fn trash_row(
+    ui: &mut Ui,
+    entry: &ListedNote<'_>,
+    confirming: Option<Confirm>,
+    now: Timestamp,
+) -> Option<ListAction> {
+    let note = entry.note;
+    let (_, (restore, delete)) = egui::Sides::new().shrink_left().truncate().show(
+        ui,
+        |ui| {
+            color_swatch(ui, note.color);
+            let title = ui.add(egui::Label::new(entry.title.as_ref()).truncate());
+            age_tooltip(title, "Deleted", note.trashed, now);
+        },
+        |ui| {
+            let label = confirm_label(ui, "Delete", confirming, Confirm::Delete(note.id));
+            let delete = ui
+                .small_button(label)
+                .on_hover_text("Delete for good")
+                .clicked();
+            let restore = ui.small_button("Restore").clicked();
+            (restore, delete)
+        },
+    );
+    match (restore, delete) {
+        (_, true) => Some(ListAction::Delete(note.id)),
+        (true, false) => Some(ListAction::Restore(note.id)),
+        (false, false) => None,
     }
 }
 
@@ -898,7 +1080,9 @@ mod tests {
             bold_family: None,
             markup: AppTheme::Dark.markup_theme(None),
             spawn_rects: HashMap::new(),
-            pending_delete: None,
+            confirming: None,
+            undo: None,
+            show_trash: false,
             search: String::new(),
             quitting: false,
             autostart: None,
@@ -953,15 +1137,65 @@ mod tests {
     }
 
     #[test]
-    fn delete_requires_confirmation() {
+    fn deleting_for_good_needs_a_second_click() {
         let mut state = state_with_notes(1);
         let id = first_id(&state);
         let ctx = Context::default();
-        state.apply_row_action(&ctx, RowAction::ArmDelete(id));
-        assert_eq!(state.pending_delete, Some(id));
-        state.apply_row_action(&ctx, RowAction::Delete(id));
+        state.apply_list_action(&ctx, ListAction::Trash(id));
+
+        state.apply_list_action(&ctx, ListAction::Delete(id));
+        assert_eq!(state.confirming, Some(Confirm::Delete(id)));
+        assert_eq!(state.store.notes.len(), 1);
+        state.apply_list_action(&ctx, ListAction::Delete(id));
         assert!(state.store.notes.is_empty());
-        assert_eq!(state.pending_delete, None);
+        assert_eq!(state.confirming, None);
+    }
+
+    #[test]
+    fn any_other_click_cancels_a_pending_delete() {
+        let mut state = state_with_notes(1);
+        let ctx = Context::default();
+        state.apply_list_action(&ctx, ListAction::EmptyTrash);
+        assert_eq!(state.confirming, Some(Confirm::EmptyTrash));
+        state.apply_list_action(&ctx, ListAction::ShowTrash(false));
+        assert_eq!(state.confirming, None);
+    }
+
+    #[test]
+    fn undo_reopens_a_trashed_note() {
+        let mut state = state_with_notes(1);
+        let id = first_id(&state);
+        let ctx = Context::default();
+        state.apply_list_action(&ctx, ListAction::Trash(id));
+        let note = state.store.get(id).expect("kept in the trash");
+        assert!(note.trashed.is_some() && !note.open);
+
+        state.apply_list_action(&ctx, ListAction::Undo);
+        let note = state.store.get(id).expect("restored");
+        assert!(note.trashed.is_none() && note.open);
+        assert_eq!(state.undo, None);
+    }
+
+    #[test]
+    fn restore_and_empty_trash() {
+        let mut state = state_with_notes(3);
+        let ids: Vec<NoteId> = state.store.notes.iter().map(|note| note.id).collect();
+        let ctx = Context::default();
+        for &id in &ids {
+            state.apply_list_action(&ctx, ListAction::Trash(id));
+        }
+        state.apply_list_action(&ctx, ListAction::Restore(ids[0]));
+        assert!(
+            state
+                .store
+                .get(ids[0])
+                .is_some_and(|note| note.trashed.is_none())
+        );
+
+        state.apply_list_action(&ctx, ListAction::EmptyTrash);
+        state.apply_list_action(&ctx, ListAction::EmptyTrash);
+        assert_eq!(state.store.notes.len(), 1);
+        assert_eq!(state.store.trash_len(), 0);
     }
 
     #[test]
@@ -969,7 +1203,7 @@ mod tests {
         let mut state = state_with_notes(1);
         let id = first_id(&state);
         state.store.notes[0].open = false;
-        state.apply_row_action(&Context::default(), RowAction::Open(id));
+        state.apply_list_action(&Context::default(), ListAction::Open(id));
         assert!(state.store.get(id).is_some_and(|note| note.open));
     }
 
@@ -1207,15 +1441,51 @@ mod tests {
         }
 
         #[test]
-        fn delete_needs_a_second_click_to_confirm() {
-            let (state, _dir) = temp_state(1);
+        fn delete_moves_to_trash_and_undo_brings_it_back() {
+            let (mut state, _dir) = temp_state(1);
+            state.store.notes[0].text = String::from("Groceries");
             let mut harness = manager(state);
             harness.get_by_label("Delete").click();
             harness.run();
-            assert_eq!(harness.state().store.notes.len(), 1);
+            assert!(harness.query_by_label("Groceries").is_none());
+            assert!(harness.query_by_label("Trash (1)").is_some());
+
+            harness.get_by_label("Undo").click();
+            harness.run();
+            assert!(harness.query_by_label("Groceries").is_some());
+            assert!(harness.query_by_label("Undo").is_none());
+        }
+
+        #[test]
+        fn trash_view_restores_and_deletes_for_good() {
+            let (mut state, _dir) = temp_state(2);
+            state.store.notes[0].text = String::from("Keep");
+            state.store.notes[1].text = String::from("Drop");
+            for (index, seconds) in [(0, 1), (1, 2)] {
+                let id = state.store.notes[index].id;
+                state.store.trash(id, Timestamp::from_secs(seconds));
+            }
+            let mut harness = manager(state);
+            harness.get_by_label("Trash (2)").click();
+            harness.run();
+            assert!(harness.query_by_label("Keep").is_some());
+
+            // Rows are newest trashed first, and "Drop" was trashed last.
+            harness
+                .get_all_by_label("Restore")
+                .nth(1)
+                .expect("two rows")
+                .click();
+            harness.run();
+            harness.get_by_label("Delete").click();
+            harness.run();
             harness.get_by_label("Confirm").click();
             harness.run();
-            assert!(harness.state().store.notes.is_empty());
+
+            let notes = &harness.state().store.notes;
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].text == "Keep" && notes[0].trashed.is_none());
+            assert!(harness.query_by_label("The trash is empty.").is_some());
         }
 
         #[test]

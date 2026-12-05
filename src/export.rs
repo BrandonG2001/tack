@@ -142,7 +142,8 @@ fn new_export_dir(parent: &Path) -> PathBuf {
         .expect("some numbered folder name is free")
 }
 
-/// Write every non-empty note as a Markdown file into a new folder inside `parent`.
+/// Write every non-empty note that is not in the trash as a Markdown file into a new folder
+/// inside `parent`.
 ///
 /// Files are named after the note titles; notes with the same title get ` (2)`, ` (3)`, ...
 ///
@@ -167,11 +168,7 @@ pub fn export_markdown(store: &NoteStore, parent: &Path) -> Result<(PathBuf, usi
     // Lowercased names already used: Windows file names ignore case.
     let mut used = HashSet::with_capacity(store.notes.len());
     let mut written = 0;
-    for note in store
-        .notes
-        .iter()
-        .filter(|note| !note.text.trim().is_empty())
-    {
+    for note in store.active().filter(|note| !note.text.trim().is_empty()) {
         let stem = file_stem(&note.title());
         let name = (1_u32..)
             .map(|number| match number {
@@ -227,10 +224,12 @@ mod tests {
     fn exports_each_note_once_with_unique_names() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut store = NoteStore::default();
-        for text in ["Shopping\n\u{2022} milk", "shopping", "", "Work"] {
+        for text in ["Shopping\n\u{2022} milk", "shopping", "", "Work", "Trashed"] {
             let id = store.create_note();
             store.get_mut(id).expect("just created").text = String::from(text);
         }
+        let trashed = store.notes[4].id;
+        store.trash(trashed, crate::note::Timestamp::now());
         let (folder, written) = export_markdown(&store, dir.path()).expect("export");
         assert_eq!(written, 3);
         assert_eq!(folder, dir.path().join(EXPORT_DIR));
