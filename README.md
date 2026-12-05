@@ -22,7 +22,8 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 - **Zoom**: Ctrl+scroll wheel (or Ctrl+Plus / Ctrl+Minus) in any window.
 - **Portable mode**: keep the notes next to the executable (see below).
 - **Safe storage**: saves are flushed to disk before replacing the notes file, and only one
-  copy of the app can run at a time, so two copies never overwrite each other's notes.
+  copy of the app can run at a time, so two copies never overwrite each other's notes. If Tack
+  ever crashes, it saves what you typed just before the crash on the way out.
 
 ## Usage
 
@@ -198,7 +199,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 ## Performance notes
 
 - Uses the lightweight OpenGL (`glow`) backend instead of `wgpu`, without accessibility or
-  system font discovery. The release binary is about 5 MB.
+  system font discovery. The release binary is about 6.5 MB.
 - Parsing and styling are a single O(n) pass per frame, and frames only happen on input.
   egui caches the styled text layout, so an unchanged note is never laid out again.
 - Most of the memory use is the OpenGL driver, loaded once: about 65 MB with only the list

@@ -13,6 +13,12 @@ All notable changes to this project are documented here. The format is based on
   saving the current one must give back the same file, so the format cannot change by
   accident.
 
+### Changed
+
+- A crash no longer loses what was typed in the last half second: release builds now unwind
+  on a panic instead of aborting, and the unsaved notes are written before Tack exits. The
+  release binary grows from about 5.5 MB to 6.6 MB.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

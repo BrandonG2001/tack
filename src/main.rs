@@ -4,11 +4,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context as _, anyhow};
 use eframe::egui::{self, ViewportBuilder};
 // The binary is its own crate, so it reaches the library by the package name `tack`.
-use tack::app::{APP_ID, APP_NAME, TackApp, app_icon};
+use tack::app::{APP_ID, APP_NAME, TackApp, app_icon, save_on_panic};
 use tack::autostart::HIDDEN_ARG;
 use tack::note::NoteStore;
 use tack::storage::{self, StorageError};
@@ -66,19 +67,21 @@ fn run() -> anyhow::Result<()> {
     let viewport = ViewportBuilder::default()
         .with_inner_size([300.0, 380.0])
         .with_min_inner_size([300.0, 200.0]);
-    eframe::run_native(
-        APP_NAME,
-        native_options(viewport),
-        Box::new(move |cc| {
-            Ok(Box::new(TackApp::new(
-                cc,
-                store,
-                data_path,
-                status,
-                start_hidden,
-            )?))
-        }),
-    )
+    // Set once the app exists, so a crash can still save the notes typed just before it.
+    let crash_saver = OnceLock::new();
+    let register = &crash_saver;
+    save_on_panic(&crash_saver, || {
+        eframe::run_native(
+            APP_NAME,
+            native_options(viewport),
+            Box::new(move |cc| {
+                let app = TackApp::new(cc, store, data_path, status, start_hidden)?;
+                // `set` only fails if already set, which cannot happen: this runs once.
+                let _ = register.set(app.crash_saver());
+                Ok(Box::new(app))
+            }),
+        )
+    })
     // eframe's error type is not `Send + Sync`, so convert it to text for `anyhow`.
     .map_err(|error| anyhow!("failed to start the GUI: {error}"))
 }

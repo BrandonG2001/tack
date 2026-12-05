@@ -7,8 +7,9 @@
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -337,17 +338,72 @@ impl eframe::App for TackApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        let mut state = lock(&self.state);
-        if state.dirty_since.is_some() {
-            state.save_now();
-        }
-        // Wait for the last write; the window is already gone, so there is nobody left to
-        // show an error to.
-        state.saver.finish();
+        lock(&self.state).save_and_finish();
     }
 }
 
+/// Saves the notes not yet written when the app crashes; see [`save_on_panic`].
+///
+/// A cheap handle (`Clone` copies a pointer) to the state the windows share.
+#[derive(Clone)]
+pub struct CrashSaver(Arc<RwLock<AppState>>);
+
+impl CrashSaver {
+    /// Write any unsaved notes and wait until they are on disk.
+    pub fn save_unsaved(&self) {
+        lock(&self.0).save_and_finish();
+    }
+}
+
+impl TackApp {
+    /// A handle that saves this app's unsaved notes, for [`save_on_panic`].
+    #[must_use]
+    pub fn crash_saver(&self) -> CrashSaver {
+        CrashSaver(Arc::clone(&self.state))
+    }
+}
+
+/// Run `body`; if it panics, save the unsaved notes before the panic goes on.
+///
+/// A panic in a window happens while that window holds the shared state, so nothing can save
+/// from inside the panic. Once the panic has unwound out of the GUI, the state is free again.
+/// The notes are plain data, valid even if the panic interrupted an edit.
+///
+/// # Arguments
+///
+/// * `saver` - Filled in once the app exists; empty if the panic came before that
+/// * `body` - Runs the GUI
+///
+/// # Returns
+///
+/// What `body` returns.
+///
+/// # Panics
+///
+/// Continues the panic from `body`, if any, after saving.
+pub fn save_on_panic<T>(saver: &OnceLock<CrashSaver>, body: impl FnOnce() -> T) -> T {
+    // `catch_unwind` stops a panic, like `except BaseException:` in Python. `AssertUnwindSafe`
+    // promises the state seen afterwards is safe to use, which holds as explained above.
+    std::panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or_else(|panic| {
+        if let Some(saver) = saver.get() {
+            saver.save_unsaved();
+        }
+        std::panic::resume_unwind(panic)
+    })
+}
+
 impl AppState {
+    /// Write any unsaved notes, then wait for the saver thread to finish writing.
+    ///
+    /// Used when the app ends, normally or by a crash. Errors are not shown: no window is left
+    /// to show them in.
+    fn save_and_finish(&mut self) {
+        if self.dirty_since.is_some() {
+            self.save_now();
+        }
+        self.saver.finish();
+    }
+
     /// Record that there are unsaved changes.
     fn mark_dirty(&mut self) {
         self.dirty_since.get_or_insert_with(Instant::now);
@@ -1371,6 +1427,40 @@ mod tests {
         assert!(state.dirty_since.is_none());
         assert!(matches!(state.saver.finish(), Some(Ok(()))));
         assert_eq!(storage::load(&path).expect("load"), state.store);
+    }
+
+    #[test]
+    fn a_panic_saves_unsaved_notes_and_goes_on() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("notes.json");
+        let mut state = state_with_notes(2);
+        state.saver = Saver::spawn(path.clone(), || {}).expect("saver");
+        state.mark_dirty();
+        let expected = state.store.clone();
+        let shared = Arc::new(RwLock::new(state));
+        let saver = OnceLock::new();
+        let _ = saver.set(CrashSaver(Arc::clone(&shared)));
+
+        let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            save_on_panic(&saver, || {
+                // As in a real crash, the panic happens while the state is locked.
+                let _guard = lock(&shared);
+                panic!("test crash");
+            })
+        }));
+
+        assert!(outcome.is_err(), "the panic must go on after saving");
+        assert_eq!(storage::load(&path).expect("saved"), expected);
+        assert!(lock(&shared).dirty_since.is_none());
+    }
+
+    #[test]
+    fn save_on_panic_returns_the_result_without_a_panic() {
+        let saver = OnceLock::new();
+        assert_eq!(save_on_panic(&saver, || 42), 42);
+        // A panic before the app exists has nothing to save.
+        let outcome = std::panic::catch_unwind(|| save_on_panic(&saver, || panic!("early")));
+        assert!(outcome.is_err());
     }
 
     /// Run `maybe_save` every millisecond until `done` holds, failing after five seconds.

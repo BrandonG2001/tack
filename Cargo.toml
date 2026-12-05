@@ -65,5 +65,6 @@ harness = false
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = true
+# `panic` stays at its default, "unwind" (not "abort"): a panic then unwinds out of the GUI to
+# `main`, which saves the notes typed just before it (`app::save_on_panic`).
