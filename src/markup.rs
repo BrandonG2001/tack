@@ -13,6 +13,8 @@
 //! | `# ` / `## ` ...  | heading (1-3)   |
 //! | `• item`          | bulleted list   |
 //! | `1. item`         | numbered list   |
+//! | `[ ] item`        | checklist item  |
+//! | `[x] item`        | checked item    |
 //!
 //! Formatting markers are drawn dimmed on the lines that contain the text cursor and collapsed
 //! to near-zero width everywhere else, so the note reads like rich text while remaining easy to
@@ -37,6 +39,12 @@ const HEADING_SCALE: [f32; 3] = [1.5, 1.3, 1.15];
 /// Font size used to visually collapse formatting markers on lines without the cursor.
 const HIDDEN_MARKER_SIZE: f32 = 0.1;
 
+/// Text inserted at the start of an unchecked checklist item.
+pub const TASK_MARKER: &str = "[ ] ";
+
+/// Text at the start of a checked checklist item (`[X] ` is read as checked too).
+pub const DONE_TASK_MARKER: &str = "[x] ";
+
 /// The kind of list a line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
@@ -44,6 +52,22 @@ pub enum ListKind {
     Bullet,
     /// A `N. ` numbered item carrying its number.
     Numbered(u32),
+    /// A `[ ] ` or `[x] ` checklist item; `true` when checked.
+    Task(bool),
+}
+
+/// Parse a checklist marker at the start of `text`.
+///
+/// # Returns
+///
+/// `Some(true)` for `[x] ` or `[X] `, `Some(false)` for `[ ] `, `None` otherwise.
+#[must_use]
+pub fn parse_task_marker(text: &str) -> Option<bool> {
+    match text.as_bytes().get(..TASK_MARKER.len())? {
+        b"[ ] " => Some(false),
+        b"[x] " | b"[X] " => Some(true),
+        _ => None,
+    }
 }
 
 /// Location of a list marker at the start of a line (all values are byte lengths).
@@ -93,6 +117,13 @@ pub fn parse_list_prefix(line: &str) -> Option<ListPrefix> {
             indent,
             marker_len: BULLET_MARKER.len(),
             kind: ListKind::Bullet,
+        });
+    }
+    if let Some(done) = parse_task_marker(rest) {
+        return Some(ListPrefix {
+            indent,
+            marker_len: TASK_MARKER.len(),
+            kind: ListKind::Task(done),
         });
     }
     let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -429,6 +460,10 @@ pub fn layout_job(
                 line_start..line_start + prefix.content_start(),
                 theme.list_format(size),
             );
+            if prefix.kind == ListKind::Task(true) {
+                // Checked items read as done: their text is struck through.
+                styles = styles.toggled(InlineStyle::Strikethrough);
+            }
             prefix.content_start()
         } else {
             0
@@ -526,6 +561,29 @@ mod tests {
         let prefix = parse_list_prefix("12. item").expect("numbered line");
         assert_eq!(prefix.kind, ListKind::Numbered(12));
         assert_eq!(prefix.marker_len, 4);
+    }
+
+    #[test]
+    fn parses_task_prefixes() {
+        let open = parse_list_prefix("  [ ] milk").expect("task line");
+        assert_eq!(open.kind, ListKind::Task(false));
+        assert_eq!(open.content_start(), 6);
+        for done in ["[x] milk", "[X] milk"] {
+            let prefix = parse_list_prefix(done).expect("task line");
+            assert_eq!(prefix.kind, ListKind::Task(true));
+        }
+        assert_eq!(parse_list_prefix("[] milk"), None);
+        assert_eq!(parse_list_prefix("[ ]milk"), None);
+        assert_eq!(parse_task_marker("[ ]"), None);
+    }
+
+    #[test]
+    fn layout_strikes_through_checked_tasks_only() {
+        let text = "[x] done\n[ ] open";
+        let job = layout_job(text, &theme(), None, 200.0);
+        assert_ne!(format_at(&job, 5).strikethrough, Stroke::NONE);
+        assert_eq!(format_at(&job, 14).strikethrough, Stroke::NONE);
+        assert_eq!(format_at(&job, 0).color, Color32::BLUE);
     }
 
     #[test]

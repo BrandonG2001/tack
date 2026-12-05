@@ -9,8 +9,8 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 ## Features
 
 - **Rich text**: bold, italic, underline, strikethrough, inline code, and headings.
-- **Lists**: bulleted and numbered lists with automatic continuation on Enter, nesting with
-  Tab / Shift+Tab, and automatic renumbering.
+- **Lists**: bulleted lists, numbered lists and checklists, with automatic continuation on
+  Enter, nesting with Tab / Shift+Tab, and automatic renumbering.
 - **One window per note**: each note window repaints independently and only on input, so idle
   CPU usage is zero.
 - **Autosave**: changes are written to disk atomically about half a second after you type.
@@ -43,6 +43,7 @@ except on the line containing the cursor, so notes read like rich text.
 | Inline code    | Ctrl+E           | `` `text` ``        |
 | Bulleted list  | Ctrl+Shift+L     | start a line with `- ` or `* ` |
 | Numbered list  | Ctrl+Shift+O     | start a line with `1. ` |
+| Checklist      | Ctrl+Shift+C     | start a line with `[ ] ` or `- [ ] ` |
 | Heading        |                  | `# `, `## `, `### ` |
 
 Each toolbar button toggles its format on the selection. With nothing selected, it inserts
@@ -53,6 +54,8 @@ In a list:
 - **Enter** continues the list (numbers increase automatically).
 - **Enter** on an empty item outdents it, or ends the list at the top level.
 - **Tab** / **Shift+Tab** indent and outdent the selected items.
+- Click a checklist box to check or uncheck it. Checked items are struck through, and are
+  stored as `[x] `.
 
 ## Where notes are stored
 

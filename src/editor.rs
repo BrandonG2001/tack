@@ -40,7 +40,7 @@ pub struct CommandSpec {
 }
 
 /// All formatting commands in toolbar order.
-pub const COMMANDS: [CommandSpec; 7] = [
+pub const COMMANDS: [CommandSpec; 8] = [
     CommandSpec {
         command: EditCommand::Inline(InlineStyle::Bold),
         shortcut: KeyboardShortcut::new(Modifiers::COMMAND, Key::B),
@@ -76,6 +76,11 @@ pub const COMMANDS: [CommandSpec; 7] = [
         shortcut: KeyboardShortcut::new(COMMAND_SHIFT, Key::O),
         description: "Numbered list",
     },
+    CommandSpec {
+        command: EditCommand::List(ListStyle::Checklist),
+        shortcut: KeyboardShortcut::new(COMMAND_SHIFT, Key::C),
+        description: "Checklist",
+    },
 ];
 
 impl EditCommand {
@@ -90,6 +95,7 @@ impl EditCommand {
             Self::Inline(InlineStyle::Code) => RichText::new("</>").monospace(),
             Self::List(ListStyle::Bulleted) => RichText::new("\u{2022}"),
             Self::List(ListStyle::Numbered) => RichText::new("1."),
+            Self::List(ListStyle::Checklist) => RichText::new("[ ]").monospace(),
         }
     }
 }
@@ -245,6 +251,14 @@ pub fn show(
         return changed;
     };
     let mut selection = to_selection(text, range);
+    // A click on a checklist box checks or unchecks it. The marker keeps its length, so the
+    // caret egui just placed stays valid.
+    if response.clicked() && selection.is_empty() && editing::toggle_task_at(text, selection.start)
+    {
+        changed = true;
+        // This frame was drawn before the toggle; draw the new box state right away.
+        ui.ctx().request_repaint();
+    }
     if response.changed() {
         changed = true;
         if let Some(normalized) = editing::normalize_lists(text, selection) {

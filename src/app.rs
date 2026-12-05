@@ -862,6 +862,49 @@ mod tests {
         }
 
         #[test]
+        fn toolbar_checklist_starts_a_task() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = note_window(state);
+            harness.get_by_label("[ ]").click();
+            harness.run();
+            assert_eq!(first_note(&harness).text, "[ ] ");
+        }
+
+        #[test]
+        fn clicking_a_checkbox_toggles_it() {
+            let (mut state, _dir) = temp_state(1);
+            state.store.notes[0].text = String::from("[ ] milk");
+            let mut harness = note_window(state);
+            // The box is the first thing on the first line of the editor.
+            let position = harness.get_by_label("Note text").rect().min + egui::vec2(4.0, 8.0);
+            for pressed in [true, false] {
+                harness.event(Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                harness.step();
+            }
+            harness.run();
+            assert_eq!(first_note(&harness).text, "[x] milk");
+        }
+
+        #[test]
+        fn toolbar_fits_the_smallest_note_window() {
+            let (state, _dir) = temp_state(1);
+            let id = first_id(&state);
+            let harness = Harness::builder()
+                .with_size(MIN_NOTE_SIZE)
+                .build_ui_state(move |ui, state: &mut AppState| state.note_ui(ui, id), state);
+            let toolbar_end = harness.get_by_label("Color").rect().max.x;
+            assert!(
+                toolbar_end <= MIN_NOTE_SIZE[0],
+                "toolbar ends at {toolbar_end}"
+            );
+        }
+
+        #[test]
         fn toolbar_pin_keeps_note_on_top() {
             let (state, _dir) = temp_state(1);
             let mut harness = note_window(state);

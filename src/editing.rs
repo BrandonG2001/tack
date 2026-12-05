@@ -7,7 +7,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::markup::{
-    BULLET_MARKER, INDENT, InlineStyle, ListKind, ListPrefix, line_prefix_len, parse_list_prefix,
+    BULLET_MARKER, DONE_TASK_MARKER, INDENT, InlineStyle, ListKind, ListPrefix, TASK_MARKER,
+    line_prefix_len, parse_list_prefix, parse_task_marker,
 };
 
 /// A text selection as byte offsets with `start <= end`. Empty when it is a plain caret.
@@ -52,6 +53,8 @@ pub enum ListStyle {
     Bulleted,
     /// `1. ` items.
     Numbered,
+    /// `[ ] ` checklist items.
+    Checklist,
 }
 
 /// Byte offset of the start of the line containing `position`.
@@ -338,6 +341,7 @@ pub fn toggle_list(text: &mut String, selection: Selection, style: ListStyle) ->
             ),
             (Some(ListKind::Bullet), ListStyle::Bulleted)
                 | (Some(ListKind::Numbered(_)), ListStyle::Numbered)
+                | (Some(ListKind::Task(_)), ListStyle::Checklist)
         )
     };
     let replacement = if targets.iter().all(has_style) {
@@ -346,6 +350,7 @@ pub fn toggle_list(text: &mut String, selection: Selection, style: ListStyle) ->
         match style {
             ListStyle::Bulleted => BULLET_MARKER,
             ListStyle::Numbered => "1. ",
+            ListStyle::Checklist => TASK_MARKER,
         }
     };
 
@@ -410,10 +415,56 @@ pub fn continue_list(text: &mut String, selection: Selection) -> Option<Selectio
     let marker: Cow<'_, str> = match prefix.kind {
         ListKind::Bullet => Cow::Borrowed(BULLET_MARKER),
         ListKind::Numbered(number) => Cow::Owned(format!("{}. ", number.saturating_add(1))),
+        // The next item starts unchecked, even after a checked one.
+        ListKind::Task(_) => Cow::Borrowed(TASK_MARKER),
     };
     let insertion = format!("\n{}{marker}", &text[start..start + prefix.indent]);
     text.insert_str(caret, &insertion);
     Some(Selection::caret(caret + insertion.len()))
+}
+
+/// Check or uncheck the checklist item whose box is at `position`.
+///
+/// Clicking the box puts the caret just before, inside or just after `[ ]`, so all of those
+/// positions count. The marker keeps its length, so no offsets move.
+///
+/// # Arguments
+///
+/// * `text` - Note text to modify in place
+/// * `position` - Byte offset of the caret after the click
+///
+/// # Returns
+///
+/// `true` if an item was toggled.
+///
+/// # Examples
+///
+/// ```
+/// use tack::editing::toggle_task_at;
+///
+/// let mut text = String::from("[ ] milk");
+/// assert!(toggle_task_at(&mut text, 1));
+/// assert_eq!(text, "[x] milk");
+/// assert!(!toggle_task_at(&mut text, 6));
+/// ```
+pub fn toggle_task_at(text: &mut String, position: usize) -> bool {
+    let start = line_start(text, position);
+    let Some(ListPrefix {
+        indent,
+        kind: ListKind::Task(done),
+        ..
+    }) = parse_list_prefix(&text[start..line_end(text, position)])
+    else {
+        return false;
+    };
+    let box_start = start + indent;
+    let box_end = box_start + TASK_MARKER.trim_end().len();
+    if !(box_start..=box_end).contains(&position) {
+        return false;
+    }
+    let marker = if done { TASK_MARKER } else { DONE_TASK_MARKER };
+    text.replace_range(box_start..box_start + marker.len(), marker);
+    true
 }
 
 /// Indent or outdent every list item touched by the selection by one level.
@@ -468,7 +519,8 @@ struct ListLevel {
 
 /// Normalize list markup after an edit.
 ///
-/// * Converts Markdown bullets (`- ` and `* ` at line start) into `• `.
+/// * Converts Markdown bullets (`- ` and `* ` at line start) into `• `, and a bullet followed
+///   by a checkbox (`- [ ] `) into a checklist item (`[ ] `).
 /// * Renumbers each numbered list sequentially from its first item, per nesting level.
 ///
 /// Runs in a single O(n) pass and allocates nothing when the text is already normalized.
@@ -488,12 +540,25 @@ pub fn normalize_lists(text: &mut String, selection: Selection) -> Option<Select
     for line in text.split('\n') {
         let rest = line.trim_start_matches([' ', '\t']);
         let indent = line.len() - rest.len();
-        let item = if rest.starts_with("- ") || rest.starts_with("* ") {
-            let marker_start = line_start + indent;
-            edits.push((marker_start..marker_start + 2, Cow::Borrowed(BULLET_MARKER)));
-            Some((indent, ListKind::Bullet, 2))
-        } else {
-            parse_list_prefix(line).map(|prefix| (prefix.indent, prefix.kind, prefix.marker_len))
+        let marker_start = line_start + indent;
+        let bullet = ["- ", "* ", BULLET_MARKER]
+            .into_iter()
+            .find(|marker| rest.starts_with(marker));
+        let item = match bullet {
+            // A bullet followed by a checkbox ("- [ ] milk") is a checklist item: drop the
+            // bullet. The `• ` case appears while typing, since `- ` is converted right away.
+            Some(marker) if parse_task_marker(&rest[marker.len()..]).is_some() => {
+                let end = marker_start + marker.len();
+                edits.push((marker_start..end, Cow::Borrowed("")));
+                Some((indent, ListKind::Task(false), TASK_MARKER.len()))
+            }
+            Some(marker) if marker != BULLET_MARKER => {
+                let end = marker_start + marker.len();
+                edits.push((marker_start..end, Cow::Borrowed(BULLET_MARKER)));
+                Some((indent, ListKind::Bullet, marker.len()))
+            }
+            _ => parse_list_prefix(line)
+                .map(|prefix| (prefix.indent, prefix.kind, prefix.marker_len)),
         };
 
         match item {
@@ -505,7 +570,7 @@ pub fn normalize_lists(text: &mut String, selection: Selection) -> Option<Select
                 let same_level = levels.last_mut().filter(|level| level.indent == indent);
                 let previous_number = same_level.as_ref().and_then(|level| level.last_number);
                 let number = match kind {
-                    ListKind::Bullet => None,
+                    ListKind::Bullet | ListKind::Task(_) => None,
                     ListKind::Numbered(number) => {
                         let expected =
                             previous_number.map_or(number, |prev| prev.saturating_add(1));
@@ -670,6 +735,50 @@ mod tests {
         let end = text.len();
         toggle_list(&mut text, Selection::new(0, end), ListStyle::Bulleted);
         assert_eq!(text, "\u{2022} a\n\n\u{2022} b");
+    }
+
+    #[test]
+    fn toggle_checklist_on_and_off() {
+        let mut text = String::from("a\n\u{2022} b");
+        let end = text.len();
+        let selection = toggle_list(&mut text, Selection::new(0, end), ListStyle::Checklist);
+        assert_eq!(text, "[ ] a\n[ ] b");
+        toggle_list(&mut text, selection, ListStyle::Checklist);
+        assert_eq!(text, "a\nb");
+    }
+
+    #[test]
+    fn enter_continues_checklist_unchecked() {
+        let mut text = String::from("[x] a");
+        let end = text.len();
+        continue_list(&mut text, Selection::caret(end)).expect("list");
+        assert_eq!(text, "[x] a\n[ ] ");
+    }
+
+    #[test]
+    fn task_toggles_only_on_its_box() {
+        let mut text = String::from("x\n  [ ] a");
+        assert!(!toggle_task_at(&mut text, 0));
+        assert!(!toggle_task_at(&mut text, 3));
+        assert!(toggle_task_at(&mut text, 4));
+        assert_eq!(text, "x\n  [x] a");
+        assert!(toggle_task_at(&mut text, 7));
+        assert_eq!(text, "x\n  [ ] a");
+        assert!(!toggle_task_at(&mut text, 8));
+    }
+
+    #[test]
+    fn normalize_turns_markdown_tasks_into_checklist_items() {
+        let mut text = String::from("- [ ] a\n* [x] b\n\u{2022} [ ] c\n- d");
+        normalize_lists(&mut text, Selection::caret(0)).expect("changed");
+        assert_eq!(text, "[ ] a\n[x] b\n[ ] c\n\u{2022} d");
+    }
+
+    #[test]
+    fn tasks_do_not_break_numbering() {
+        let mut text = String::from("1. a\n    [ ] sub\n3. b");
+        normalize_lists(&mut text, Selection::caret(0)).expect("changed");
+        assert_eq!(text, "1. a\n    [ ] sub\n2. b");
     }
 
     #[test]
