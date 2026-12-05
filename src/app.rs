@@ -118,6 +118,19 @@ struct TrashedNote {
     was_open: bool,
 }
 
+/// Where the list window is, as far as minimizing it to the tray goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ListWindow {
+    /// On screen (or minimized while there is no tray).
+    #[default]
+    Shown,
+    /// Minimized, then hidden so it waits in the tray instead of the taskbar.
+    InTray,
+    /// Being brought back from the tray. Some window systems still report it minimized for a
+    /// frame or two, which must not send it straight back.
+    Restoring,
+}
+
 /// A message shown at the top of the manager window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Status {
@@ -168,6 +181,8 @@ struct AppState {
     starts_with_computer: bool,
     /// Whether the windows were hidden from the tray (or at startup).
     windows_hidden: bool,
+    /// Whether the list window was minimized to the tray.
+    list_window: ListWindow,
 }
 
 /// The eframe application.
@@ -292,6 +307,7 @@ impl TackApp {
                 autostart,
                 starts_with_computer,
                 windows_hidden: false,
+                list_window: ListWindow::Shown,
             })),
             tray,
         })
@@ -307,25 +323,25 @@ impl eframe::App for TackApp {
             return;
         };
         // In `logic`, `ctx.input` is the list window's (the root viewport's) input.
-        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        let (close_requested, minimized) = ctx.input(|input| {
+            let viewport = input.viewport();
+            // `None` where the window system cannot tell (Wayland): never minimized to the tray.
+            (viewport.close_requested(), viewport.minimized == Some(true))
+        });
         // `take` reads the flag and resets it to `false`, so this happens on the first frame only.
         let hide = std::mem::take(&mut self.hide_on_start);
-        // `peekable` lets us skip locking the state on the many frames with nothing to do.
-        let mut actions = tray.actions().peekable();
-        if !close_requested && !hide && actions.peek().is_none() {
-            return;
-        }
         let mut state = lock(&self.state);
         if hide {
             state.set_windows_visible(ctx, false);
         }
         // Actions first: a Quit queued in the same frame must let the close through.
-        for action in actions {
+        for action in tray.actions() {
             state.apply_tray_action(ctx, action);
         }
         if close_requested {
             state.close_to_tray(ctx);
         }
+        state.follow_list_minimized(ctx, minimized);
     }
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
@@ -933,11 +949,34 @@ impl AppState {
         let notes = self.spawn_rects.keys().map(|&id| note_viewport_id(id));
         for viewport in std::iter::once(ViewportId::ROOT).chain(notes) {
             ctx.send_viewport_cmd_to(viewport, ViewportCommand::Visible(visible));
+            // A list window minimized to the tray comes back as it was before minimizing.
+            if visible && viewport == ViewportId::ROOT && self.list_window == ListWindow::InTray {
+                ctx.send_viewport_cmd_to(viewport, ViewportCommand::Minimized(false));
+                self.list_window = ListWindow::Restoring;
+            }
             if visible {
                 ctx.send_viewport_cmd_to(viewport, ViewportCommand::Focus);
             }
         }
         ctx.request_repaint_of(ViewportId::ROOT);
+    }
+
+    /// Hide the list window when it is minimized, so it waits in the tray instead of the
+    /// taskbar; the note windows stay as they are. Called every frame while a tray exists.
+    ///
+    /// # Arguments
+    ///
+    /// * `ctx` - The egui context
+    /// * `minimized` - Whether the window system reports the list window minimized
+    fn follow_list_minimized(&mut self, ctx: &Context, minimized: bool) {
+        match (self.list_window, minimized) {
+            (ListWindow::Shown, true) => {
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(false));
+                self.list_window = ListWindow::InTray;
+            }
+            (ListWindow::Restoring, false) => self.list_window = ListWindow::Shown,
+            (ListWindow::Shown, false) | (ListWindow::InTray | ListWindow::Restoring, _) => {}
+        }
     }
 
     /// Line up every open note next to the manager window.
@@ -1324,6 +1363,7 @@ mod tests {
             autostart: None,
             starts_with_computer: false,
             windows_hidden: false,
+            list_window: ListWindow::Shown,
         }
     }
 
@@ -1589,6 +1629,55 @@ mod tests {
                 [ViewportCommand::Visible(true), ViewportCommand::Focus]
             );
         }
+    }
+
+    /// The commands `follow_list_minimized` sends to each window.
+    fn minimize_commands(
+        state: &mut AppState,
+        minimized: bool,
+    ) -> HashMap<ViewportId, Vec<ViewportCommand>> {
+        let output = Context::default().run_logic(&egui::RawInput::default(), |ctx| {
+            state.follow_list_minimized(ctx, minimized);
+        });
+        output.viewport_commands.into_iter().collect()
+    }
+
+    #[test]
+    fn minimizing_the_list_window_hides_only_it_in_the_tray() {
+        let mut state = state_with_notes(1);
+        state.open_windows();
+
+        let commands = minimize_commands(&mut state, true);
+        assert_eq!(commands.len(), 1, "note windows stay: {commands:?}");
+        assert_eq!(
+            commands[&ViewportId::ROOT],
+            [ViewportCommand::Visible(false)]
+        );
+        assert_eq!(state.list_window, ListWindow::InTray);
+        // Still minimized on the next frame: already in the tray, nothing more to send.
+        assert!(minimize_commands(&mut state, true).is_empty());
+    }
+
+    #[test]
+    fn showing_from_the_tray_restores_the_minimized_list_window() {
+        let mut state = state_with_notes(0);
+        minimize_commands(&mut state, true);
+
+        let shown = tray_commands(&mut state, TrayAction::ShowAll);
+        assert_eq!(
+            shown[&ViewportId::ROOT],
+            [
+                ViewportCommand::Visible(true),
+                ViewportCommand::Minimized(false),
+                ViewportCommand::Focus
+            ]
+        );
+        // Reported minimized while the restore is under way: it must not go back to the tray.
+        assert!(minimize_commands(&mut state, true).is_empty());
+        assert!(minimize_commands(&mut state, false).is_empty());
+        assert_eq!(state.list_window, ListWindow::Shown);
+        // Restored, so the next minimize goes to the tray again.
+        assert_eq!(minimize_commands(&mut state, true).len(), 1);
     }
 
     #[test]

@@ -18,6 +18,9 @@ All notable changes to this project are documented here. The format is based on
   `tack.log` next to the notes file, with the time. It never contains note text (a crash is
   logged by its place in the code), repeats of the error on screen are not logged again, and
   it is set aside as `tack.log.old` at 64 KB.
+- **Minimize to tray**: minimizing the list window hides it in the tray instead of the
+  taskbar; the note windows stay where they are, and **Show notes** brings it back. Not on
+  Wayland, which does not report minimized windows.
 
 ### Changed
 

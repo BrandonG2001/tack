@@ -47,6 +47,9 @@ The **tray icon** menu has **New note**, **Show notes**, **Hide notes** and **Qu
 the icon itself shows the notes again. Closing the list window hides every window and keeps
 Tack running in the tray; use **Quit** to exit. Hidden notes stay open and come back where
 they were.
+Minimizing the list window also sends it to the tray instead of the taskbar, leaving the
+note windows where they are; **Show notes** brings it back. (Wayland does not tell apps that
+a window was minimized, so there it stays in the taskbar.)
 On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and most panels
 provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
 quits, as before.
