@@ -150,6 +150,44 @@ impl Note {
             Cow::Borrowed(line)
         }
     }
+
+    /// Whether the note's text contains `query`, ignoring case.
+    ///
+    /// The title is the first line of the text, so searching the text covers it.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - Search text, already lowercased; empty matches every note
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use tack::note::NoteStore;
+    /// let mut store = NoteStore::default();
+    /// let id = store.create_note();
+    /// let note = store.get_mut(id).expect("just created");
+    /// note.text.push_str("Buy MILK");
+    /// assert!(note.matches("milk"));
+    /// assert!(!note.matches("eggs"));
+    /// ```
+    #[must_use]
+    pub fn matches(&self, query: &str) -> bool {
+        contains_lowercase(&self.text, query)
+    }
+}
+
+/// Whether `haystack` contains `needle` when `haystack` is lowercased.
+///
+/// Lowercases character by character while comparing instead of building a lowercased copy of
+/// the haystack, so searching many notes allocates nothing. Runs in O(haystack x needle), and
+/// needles are short search terms.
+fn contains_lowercase(haystack: &str, needle: &str) -> bool {
+    needle.is_empty()
+        || haystack.char_indices().any(|(start, _)| {
+            // `flat_map` because one character can lowercase to several (e.g. Turkish dotted I).
+            let mut lowered = haystack[start..].chars().flat_map(char::to_lowercase);
+            needle.chars().all(|wanted| lowered.next() == Some(wanted))
+        })
 }
 
 /// Version of the notes file format written by this build.
@@ -300,6 +338,21 @@ mod tests {
     fn title_is_truncated_on_char_boundary() {
         let long = "\u{e9}".repeat(100);
         assert_eq!(note_with(&long).title().chars().count(), MAX_TITLE_CHARS);
+    }
+
+    #[test]
+    fn search_ignores_case_and_finds_any_line() {
+        let note = note_with("Shopping\nBuy **Milk** at the Caf\u{c9}");
+        assert!(note.matches(""));
+        assert!(note.matches("shop"));
+        assert!(note.matches("milk"));
+        assert!(note.matches("caf\u{e9}"));
+        assert!(!note.matches("bread"));
+    }
+
+    #[test]
+    fn search_handles_needle_longer_than_text() {
+        assert!(!note_with("ab").matches("abc"));
     }
 
     #[test]

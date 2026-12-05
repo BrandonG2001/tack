@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Button, Color32, Context, FontFamily, Frame, IconData, Id, Key, KeyboardShortcut, Margin,
-    Modifiers, Pos2, RichText, Sense, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand,
+    Modifiers, Pos2, RichText, Sense, Stroke, TextEdit, Ui, Vec2, ViewportBuilder, ViewportCommand,
     ViewportId, WindowLevel,
 };
 
@@ -91,6 +91,8 @@ struct AppState {
     spawn_rects: HashMap<NoteId, Option<WindowRect>>,
     /// Note awaiting delete confirmation.
     pending_delete: Option<NoteId>,
+    /// Text typed into the manager search box.
+    search: String,
 }
 
 /// The eframe application.
@@ -153,6 +155,7 @@ impl TackApp {
                 markup,
                 spawn_rects: HashMap::new(),
                 pending_delete: None,
+                search: String::new(),
             })),
         }
     }
@@ -332,13 +335,27 @@ impl AppState {
             }
             if self.store.notes.is_empty() {
                 ui.weak("No notes yet. Click \"+ New note\" or press Ctrl+N.");
+            } else {
+                ui.add(
+                    TextEdit::singleline(&mut self.search)
+                        .hint_text("Search notes")
+                        .desired_width(f32::INFINITY),
+                )
+                .accessible_name("Search notes");
             }
+            // Lowercased once per frame; each note is then compared without allocating.
+            let query = self.search.trim().to_lowercase();
             let mut action = None;
+            let mut shown = 0_usize;
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    for note in &self.store.notes {
+                    for note in self.store.notes.iter().filter(|note| note.matches(&query)) {
+                        shown += 1;
                         action = note_row(ui, note, self.pending_delete).or(action);
+                    }
+                    if shown == 0 && !self.store.notes.is_empty() {
+                        ui.weak("No matching notes.");
                     }
                 });
             ui.weak("Ctrl+scroll to zoom");
@@ -603,6 +620,7 @@ mod tests {
             markup: AppTheme::Dark.markup_theme(None),
             spawn_rects: HashMap::new(),
             pending_delete: None,
+            search: String::new(),
         }
     }
 
@@ -777,6 +795,23 @@ mod tests {
             harness.get_by_label("Untitled note").click();
             harness.run();
             assert!(first_note(&harness).open);
+        }
+
+        #[test]
+        fn search_filters_the_list() {
+            let (mut state, _dir) = temp_state(2);
+            state.store.notes[0].text = String::from("Groceries");
+            state.store.notes[1].text = String::from("Work plan");
+            let mut harness = manager(state);
+            harness.get_by_label("Search notes").focus();
+            harness.get_by_label("Search notes").type_text("WORK");
+            harness.run();
+            assert!(harness.query_by_label("Groceries").is_none());
+            assert!(harness.query_by_label("Work plan").is_some());
+
+            harness.get_by_label("Search notes").type_text("zzz");
+            harness.run();
+            assert!(harness.query_by_label("No matching notes.").is_some());
         }
 
         #[test]

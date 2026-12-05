@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format is based on
   reopening, theme picker, Ctrl+scroll zoom) and the note window (toolbar, pin, color, typing).
 - `criterion` benchmarks (`cargo bench`) for layout, list normalization, formatting toggles and
   saving, on 1 KB, 100 KB and 1 MB notes.
+- **Search** box in the manager window: filters the list to notes containing the text, ignoring
+  case.
 - Screen-reader names for the theme picker and the note editor.
 - Release workflow: pushing a `v*` tag publishes Windows x64, Linux x64 and Linux ARM64
   archives with checksums and the changelog section as release notes.

@@ -24,6 +24,7 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 
 The small **Tack** window lists all notes. Click a note to open it (or bring it to the
 front), use **+ New note** or **Ctrl+N** to create one, and pick a theme from the drop-down.
+Type in the **Search notes** box to show only notes containing that text (case is ignored).
 Deleting a note from the list takes two clicks (Delete, then Confirm). If you close a note
 that has no text, it is deleted automatically. **Gather** moves every open note next to the
 list window, which brings back notes left off-screen after unplugging a monitor.
