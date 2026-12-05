@@ -189,15 +189,18 @@ PROPTEST_CASES=100000 cargo test --release --test text_properties   # a deeper p
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 cargo bench                                 # criterion benchmarks
+cargo test --release --test budgets -- --ignored   # performance budgets
 ```
 
 CI runs the same checks on Windows x64, Linux x64 and Linux ARM64 for every push.
 
 ### Releasing
 
-1. Set `version` in `Cargo.toml` and move the `[Unreleased]` notes in `CHANGELOG.md` under a
+1. Check the performance budgets in [docs/performance.md](docs/performance.md): the budget
+   tests and `scripts/measure-app.ps1` / `scripts/measure-app.sh`.
+2. Set `version` in `Cargo.toml` and move the `[Unreleased]` notes in `CHANGELOG.md` under a
    heading for that version.
-2. Commit, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
+3. Commit, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
 
 The release workflow checks that the tag matches `Cargo.toml`, builds Windows x64, Linux x64
 and Linux ARM64 archives and installers (`.github/workflows/package.yml`, which CI also runs),
@@ -212,15 +215,18 @@ The installers can also be built locally after `cargo build --release`:
 
 ### Benchmarks
 
-`cargo bench` times the work done per keystroke and per autosave on notes of 1 KB, 100 KB and
-1 MB. Typical results on a desktop PC (Windows x64):
+`cargo bench` times the work done per keystroke, per autosave and at startup on notes of
+1 KB, 100 KB and 1 MB. Typical results on a desktop PC (Windows x64); the limits they must
+stay within are in [docs/performance.md](docs/performance.md):
 
 | Benchmark                     | 1 KB    | 100 KB  | 1 MB    |
 |-------------------------------|---------|---------|---------|
+| Whole frame after a key press | 0.11 ms | 5.5 ms  | 56 ms   |
 | Style the note (`layout_job`) | 4.6 us  | 1.3 ms  | 13 ms   |
 | Normalize lists               | 0.7 us  | 58 us   | 0.6 ms  |
 | Bold the whole note           | 1.8 us  | 0.13 ms | 2.2 ms  |
 | Save to disk (with flush)     | 1.0 ms  | 1.1 ms  | 3.6 ms  |
+| Load the notes file           | 29 us   | 87 us   | 1.3 ms  |
 
 ### Project layout
 
@@ -229,8 +235,12 @@ The installers can also be built locally after `cargo build --release`:
 | `src/main.rs`     | Entry point: lock, load notes, start the GUI, startup errors  |
 | `src/lib.rs`      | Library root listing the modules below                        |
 | `benches/core.rs` | Criterion benchmarks                                          |
+| `benches/support.rs` | Windowless note window shared by benchmarks and budgets    |
+| `tests/budgets.rs` | Performance budget tests (release build, `--ignored`)        |
+| `scripts/`        | Measure startup, memory, idle CPU and size against budgets    |
 | `tests/fixtures/` | A notes file for every format version, to test upgrades        |
 | `docs/notes-format.md` | Specification of the notes file format                 |
+| `docs/performance.md` | Performance budgets, how to check them, latest figures  |
 | `packaging/`      | Installer sources and build scripts (MSI, .deb, AppImage)     |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
@@ -252,12 +262,13 @@ The installers can also be built locally after `cargo build --release`:
 ## Performance notes
 
 - Uses the lightweight OpenGL (`glow`) backend instead of `wgpu`, without accessibility or
-  system font discovery. The release binary is about 6.5 MB.
+  system font discovery. The release binary is about 6.8 MB on Windows and 11 MB on Linux.
 - Parsing and styling are a single O(n) pass per frame, and frames only happen on input.
   egui caches the styled text layout, so an unchanged note is never laid out again.
 - Most of the memory use is the OpenGL driver, loaded once: about 65 MB with only the list
   window open on Windows. Each open note window adds about 1 MB, so 10 open notes use about
   75 MB in all (measured with the release build). The app's own data is a few megabytes.
+- Every release is checked against the budgets in [docs/performance.md](docs/performance.md).
 
 ## License
 

@@ -41,6 +41,11 @@ All notable changes to this project are documented here. The format is based on
   drop-down and menu and checks that each control has an accessible name.
 - Two dark note colors for dark themes, **Charcoal** and **Midnight**, with light toolbar text.
   Every note color's toolbar text now meets the WCAG AA contrast level (tested).
+- **Performance budgets** in `docs/performance.md`, checked before each release: typing
+  latency on notes up to 1 MB, loading and saving (`tests/budgets.rs`, run with
+  `--release -- --ignored`), and startup time, memory per note window, idle CPU and program
+  size (`scripts/measure-app.ps1` and `scripts/measure-app.sh`, which run a throwaway
+  portable copy). New benchmarks time a whole key-press frame and loading the notes file.
 - The notes file format is now version 3 (see `docs/notes-format.md`), for the update setting
   and the new colors; older Tack versions refuse a version 3 file instead of losing them.
 
