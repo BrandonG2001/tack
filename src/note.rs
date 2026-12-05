@@ -1,6 +1,8 @@
 //! The persisted note data model.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::Color32;
 use serde::{Deserialize, Serialize};
@@ -29,8 +31,62 @@ impl NoteId {
     }
 }
 
+/// A moment in time, in whole seconds since 1970-01-01 UTC (the Unix epoch).
+///
+/// Stored as a plain number in the notes file. Ordering compares moments, so a later time is
+/// greater.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Timestamp(u64);
+
+impl Timestamp {
+    /// The current time; a clock set before 1970 reads as the epoch itself.
+    #[must_use]
+    pub fn now() -> Self {
+        let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH);
+        Self(since_epoch.map_or(0, |elapsed| elapsed.as_secs()))
+    }
+
+    /// A timestamp `seconds` after the epoch.
+    #[must_use]
+    pub const fn from_secs(seconds: u64) -> Self {
+        Self(seconds)
+    }
+
+    /// How long before `now` this moment was, in words.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tack::note::Timestamp;
+    ///
+    /// let now = Timestamp::from_secs(10_000);
+    /// assert_eq!(Timestamp::from_secs(9_990).ago(now), "just now");
+    /// assert_eq!(Timestamp::from_secs(9_880).ago(now), "2 minutes ago");
+    /// assert_eq!(Timestamp::from_secs(6_400).ago(now), "1 hour ago");
+    /// ```
+    #[must_use]
+    pub fn ago(self, now: Self) -> String {
+        const MINUTE: u64 = 60;
+        const HOUR: u64 = 60 * MINUTE;
+        const DAY: u64 = 24 * HOUR;
+        // `saturating_sub` stops at 0 instead of overflowing when the clock went backwards.
+        let elapsed = now.0.saturating_sub(self.0);
+        let (count, unit) = match elapsed {
+            0..MINUTE => return String::from("just now"),
+            MINUTE..HOUR => (elapsed / MINUTE, "minute"),
+            HOUR..DAY => (elapsed / HOUR, "hour"),
+            DAY.. => (elapsed / DAY, "day"),
+        };
+        let plural = if count == 1 { "" } else { "s" };
+        format!("{count} {unit}{plural} ago")
+    }
+}
+
 /// Accent color of a note.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+///
+/// `PartialOrd`/`Ord` order the colors as declared (the menu order), for sorting by color.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
 pub enum NoteColor {
     /// Classic sticky-note yellow.
     #[default]
@@ -118,6 +174,12 @@ pub struct Note {
     /// Last known window placement.
     #[serde(default)]
     pub rect: Option<WindowRect>,
+    /// When the text last changed; `None` for notes from before format version 2.
+    #[serde(default)]
+    pub modified: Option<Timestamp>,
+    /// Whether the note is listed above the others in the list window.
+    #[serde(default)]
+    pub starred: bool,
 }
 
 impl Note {
@@ -190,11 +252,78 @@ fn contains_lowercase(haystack: &str, needle: &str) -> bool {
         })
 }
 
+/// Compare two strings ignoring case, without allocating lowercased copies.
+fn cmp_ignoring_case(left: &str, right: &str) -> Ordering {
+    // Iterators compare element by element, like Python's comparison of two sequences.
+    // Plain ASCII (most titles) is compared byte by byte, several times faster than the
+    // Unicode-aware path below; `is_ascii` itself is a fast vectorized scan.
+    if left.is_ascii() && right.is_ascii() {
+        return left
+            .bytes()
+            .map(|byte| byte.to_ascii_lowercase())
+            .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()));
+    }
+    left.chars()
+        .flat_map(char::to_lowercase)
+        .cmp(right.chars().flat_map(char::to_lowercase))
+}
+
+/// Order of the notes in the list window (after starred notes, which always come first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum NoteSort {
+    /// Most recently edited first; notes never edited since format version 2 come last.
+    #[default]
+    LastEdited,
+    /// Alphabetically by title, ignoring case.
+    Title,
+    /// By color, in the color menu's order.
+    Color,
+    /// Oldest first, as the notes were created.
+    Created,
+}
+
+impl NoteSort {
+    /// Every order, in menu order.
+    pub const ALL: [Self; 4] = [Self::LastEdited, Self::Title, Self::Color, Self::Created];
+
+    /// Human readable name.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LastEdited => "Last edited",
+            Self::Title => "Title",
+            Self::Color => "Color",
+            Self::Created => "Created",
+        }
+    }
+
+    /// Compare two listed notes in this order.
+    fn compare(self, left: &ListedNote<'_>, right: &ListedNote<'_>) -> Ordering {
+        match self {
+            // Reversed (`right` first) for newest first; `None` sorts below every time.
+            Self::LastEdited => right.note.modified.cmp(&left.note.modified),
+            Self::Title => cmp_ignoring_case(&left.title, &right.title),
+            Self::Color => left.note.color.cmp(&right.note.color),
+            // The store keeps notes in creation order, and the sort keeps ties in place.
+            Self::Created => Ordering::Equal,
+        }
+    }
+}
+
+/// A note as shown in the list window, with its title worked out once.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListedNote<'a> {
+    /// The note.
+    pub note: &'a Note,
+    /// Its title, from [`Note::title`].
+    pub title: Cow<'a, str>,
+}
+
 /// Version of the notes file format written by this build.
 ///
 /// Bump it whenever the format changes in a way older builds cannot read, and convert older
-/// files in [`NoteStore::upgrade_format`].
-pub const FORMAT_VERSION: u32 = 1;
+/// files in [`NoteStore::upgrade_format`]. Version 2 added `modified`, `starred` and `sort`.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// Everything that is persisted to disk.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,6 +337,9 @@ pub struct NoteStore {
     /// UI zoom factor.
     #[serde(default = "default_zoom")]
     pub zoom: f32,
+    /// Order of the list window.
+    #[serde(default)]
+    pub sort: NoteSort,
     /// Next id to hand out.
     #[serde(default)]
     next_id: u64,
@@ -227,6 +359,7 @@ impl Default for NoteStore {
             version: FORMAT_VERSION,
             theme: AppTheme::default(),
             zoom: default_zoom(),
+            sort: NoteSort::default(),
             next_id: 0,
             notes: Vec::new(),
         }
@@ -236,8 +369,9 @@ impl Default for NoteStore {
 impl NoteStore {
     /// Bring a store just read from disk up to [`FORMAT_VERSION`].
     ///
-    /// Version 0 (files from before versioning) has the same layout as version 1, so only the
-    /// version number changes.
+    /// Versions 0 (files from before versioning) and 1 need no conversion: version 1 only
+    /// added the version number, and the fields added by version 2 default to "never edited",
+    /// "not starred" and "last edited" order. So only the version number changes.
     ///
     /// # Errors
     ///
@@ -273,8 +407,55 @@ impl NoteStore {
             open: true,
             always_on_top: false,
             rect: None,
+            // A new note counts as just edited, so it shows at the top of the list.
+            modified: Some(Timestamp::now()),
+            starred: false,
         });
         id
+    }
+
+    /// The notes matching `query`, starred ones first, then in [`Self::sort`] order.
+    ///
+    /// # Arguments
+    ///
+    /// * `query` - Search text, already lowercased; empty lists every note
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use tack::note::{NoteSort, NoteStore};
+    ///
+    /// let mut store = NoteStore::default();
+    /// for text in ["banana", "Apple", "cherry"] {
+    ///     let id = store.create_note();
+    ///     store.get_mut(id).expect("just created").text = text.to_owned();
+    /// }
+    /// store.notes[2].starred = true;
+    /// store.sort = NoteSort::Title;
+    /// let titles: Vec<_> = store.listed("").into_iter().map(|listed| listed.title).collect();
+    /// assert_eq!(titles, ["cherry", "Apple", "banana"]);
+    /// ```
+    #[must_use]
+    pub fn listed(&self, query: &str) -> Vec<ListedNote<'_>> {
+        let mut listed: Vec<ListedNote<'_>> = self
+            .notes
+            .iter()
+            .filter(|note| note.matches(query))
+            .map(|note| ListedNote {
+                note,
+                title: note.title(),
+            })
+            .collect();
+        // `sort_by` is stable (ties keep creation order). `true > false`, so comparing
+        // `right` to `left` puts starred notes first.
+        listed.sort_by(|left, right| {
+            right
+                .note
+                .starred
+                .cmp(&left.note.starred)
+                .then_with(|| self.sort.compare(left, right))
+        });
+        listed
     }
 
     /// Find a note by id.
@@ -400,5 +581,88 @@ mod tests {
                     .all(|other| other.accent() != color.accent())
             );
         }
+    }
+
+    /// A store with one note per `(text, color, modified)`, in that creation order.
+    fn store_of(notes: &[(&str, NoteColor, Option<u64>)]) -> NoteStore {
+        let mut store = NoteStore::default();
+        for &(text, color, modified) in notes {
+            let id = store.create_note();
+            let note = store.get_mut(id).expect("just created");
+            note.text = text.to_owned();
+            note.color = color;
+            note.modified = modified.map(Timestamp::from_secs);
+        }
+        store
+    }
+
+    fn listed_texts(store: &NoteStore, query: &str) -> Vec<String> {
+        store
+            .listed(query)
+            .iter()
+            .map(|entry| entry.note.text.clone())
+            .collect()
+    }
+
+    #[test]
+    fn notes_are_listed_in_each_sort_order() {
+        let mut store = store_of(&[
+            ("old", NoteColor::Blue, Some(10)),
+            ("never", NoteColor::Yellow, None),
+            ("new", NoteColor::Green, Some(30)),
+        ]);
+        let expected = [
+            (NoteSort::LastEdited, ["new", "old", "never"]),
+            (NoteSort::Title, ["never", "new", "old"]),
+            (NoteSort::Color, ["never", "new", "old"]),
+            (NoteSort::Created, ["old", "never", "new"]),
+        ];
+        for (sort, order) in expected {
+            store.sort = sort;
+            assert_eq!(listed_texts(&store, ""), order, "{sort:?}");
+        }
+    }
+
+    #[test]
+    fn starred_notes_come_first_and_search_filters() {
+        let mut store = store_of(&[
+            ("apple pie", NoteColor::Yellow, Some(30)),
+            ("banana", NoteColor::Yellow, Some(20)),
+            ("apple tart", NoteColor::Yellow, Some(10)),
+        ]);
+        store.notes[2].starred = true;
+        assert_eq!(
+            listed_texts(&store, ""),
+            ["apple tart", "apple pie", "banana"]
+        );
+        assert_eq!(listed_texts(&store, "apple"), ["apple tart", "apple pie"]);
+    }
+
+    #[test]
+    fn titles_compare_ignoring_case() {
+        assert_eq!(cmp_ignoring_case("apple", "Banana"), Ordering::Less);
+        assert_eq!(cmp_ignoring_case("ÉCOLE", "école"), Ordering::Equal);
+        assert_eq!(cmp_ignoring_case("ab", "a"), Ordering::Greater);
+    }
+
+    #[test]
+    fn ago_counts_whole_units_and_pluralizes() {
+        let now = Timestamp::from_secs(1_000_000);
+        let ago = |seconds: u64| Timestamp::from_secs(1_000_000 - seconds).ago(now);
+        assert_eq!(ago(60), "1 minute ago");
+        assert_eq!(ago(3 * 3600 + 59), "3 hours ago");
+        assert_eq!(ago(86_400), "1 day ago");
+        assert_eq!(ago(10 * 86_400), "10 days ago");
+        // A time after `now` (clock changed) reads as just now.
+        assert_eq!(Timestamp::from_secs(1_000_100).ago(now), "just now");
+    }
+
+    #[test]
+    fn new_notes_count_as_just_edited() {
+        let before = Timestamp::now();
+        let mut store = NoteStore::default();
+        let id = store.create_note();
+        let modified = store.get(id).and_then(|note| note.modified);
+        assert!(modified.is_some_and(|modified| modified >= before));
     }
 }

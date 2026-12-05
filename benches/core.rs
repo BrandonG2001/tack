@@ -1,5 +1,6 @@
 //! Benchmarks for the work done on every keystroke (layout, list normalization, formatting
-//! toggles) and on every autosave, on notes of 1 KB, 100 KB and 1 MB.
+//! toggles) and on every autosave, on notes of 1 KB, 100 KB and 1 MB, plus sorting the list
+//! window for 1,000 notes.
 //!
 //! Run with `cargo bench`. Under `cargo test --all-targets` each benchmark runs once as a test.
 
@@ -8,7 +9,7 @@ use std::hint::black_box;
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use tack::editing::{self, Selection};
 use tack::markup::{self, InlineStyle};
-use tack::note::NoteStore;
+use tack::note::{NoteSort, NoteStore, Timestamp};
 use tack::storage;
 use tack::theme::AppTheme;
 
@@ -91,10 +92,30 @@ fn bench_save(c: &mut Criterion) {
     });
 }
 
+/// Building the list window's sorted list, which runs whenever the list window repaints.
+fn bench_listed(c: &mut Criterion) {
+    let mut group = c.benchmark_group("listed_1000_notes");
+    let mut store = NoteStore::default();
+    for index in 0..1000_u64 {
+        let id = store.create_note();
+        if let Some(note) = store.get_mut(id) {
+            // Varied first lines and every 7th note starred, so the sort has real work to do.
+            note.text = format!("**Note {}** about item {index}\nbody", index * 7919 % 1000);
+            note.starred = index % 7 == 0;
+            note.modified = Some(Timestamp::from_secs(index * 7919 % 1000));
+        }
+    }
+    for sort in NoteSort::ALL {
+        store.sort = sort;
+        group.bench_function(sort.label(), |b| b.iter(|| black_box(&store).listed("")));
+    }
+    group.finish();
+}
+
 criterion_group! {
     name = benches;
     // Saving waits for the disk, so fewer samples keep the run short.
     config = Criterion::default().sample_size(20);
-    targets = bench_layout, bench_normalize_lists, bench_toggle_inline, bench_save
+    targets = bench_layout, bench_normalize_lists, bench_toggle_inline, bench_save, bench_listed
 }
 criterion_main!(benches);

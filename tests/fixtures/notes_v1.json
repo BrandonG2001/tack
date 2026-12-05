@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "theme": "DarkBlue",
+  "zoom": 1.25,
+  "next_id": 3,
+  "notes": [
+    {
+      "id": 0,
+      "text": "# Shopping\n\u2022 milk\n[x] eggs",
+      "color": "Green",
+      "open": true,
+      "always_on_top": true,
+      "rect": { "x": 100.0, "y": 80.0, "width": 260.0, "height": 240.0 }
+    },
+    {
+      "id": 2,
+      "text": "Call **Sam** about https://example.com",
+      "color": "Pink",
+      "open": false,
+      "always_on_top": false,
+      "rect": null
+    }
+  ]
+}

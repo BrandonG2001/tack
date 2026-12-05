@@ -292,6 +292,31 @@ mod tests {
         assert_eq!(store, NoteStore::default());
     }
 
+    /// A notes file saved by Tack 0.2 (format version 1), kept in the repository so every later
+    /// format must still read it.
+    const NOTES_V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/notes_v1.json");
+
+    #[test]
+    fn version_1_files_load_and_are_saved_as_the_current_version() {
+        let store = load(Path::new(NOTES_V1)).expect("version 1 file");
+
+        assert_eq!(store.theme, crate::theme::AppTheme::DarkBlue);
+        assert_eq!(store.notes.len(), 2);
+        let first = &store.notes[0];
+        assert!(first.text.starts_with("# Shopping") && first.open && first.always_on_top);
+        // Fields added by version 2 read as their defaults.
+        assert!(
+            store
+                .notes
+                .iter()
+                .all(|note| note.modified.is_none() && !note.starred)
+        );
+        assert_eq!(store.sort, crate::note::NoteSort::LastEdited);
+        // `serde_json::Value` is a parsed JSON document, like Python's `json.loads` result.
+        let saved: serde_json::Value = serde_json::from_slice(&to_bytes(&store)).expect("json");
+        assert_eq!(saved["version"], crate::note::FORMAT_VERSION);
+    }
+
     #[test]
     fn save_then_load_round_trips() {
         let dir = tempfile::tempdir().expect("temp dir");

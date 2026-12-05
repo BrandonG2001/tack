@@ -12,16 +12,18 @@ use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Button, Color32, Context, FontFamily, Frame, IconData, Id, Key, KeyboardShortcut, Margin,
-    Modifiers, Pos2, RichText, Sense, Stroke, TextEdit, Ui, Vec2, ViewportBuilder, ViewportCommand,
-    ViewportId, WindowLevel,
+    self, Align, Button, Color32, Context, FontFamily, Frame, IconData, Id, Key, KeyboardShortcut,
+    Layout, Margin, Modifiers, Pos2, RichText, Sense, Stroke, TextEdit, Ui, Vec2, ViewportBuilder,
+    ViewportCommand, ViewportId, WindowLevel,
 };
 
 use crate::autostart::{self, Autostart};
 use crate::editor::{self, COMMANDS, EditCommand};
 use crate::export;
 use crate::markup::MarkupTheme;
-use crate::note::{Note, NoteColor, NoteId, NoteStore, WindowRect};
+use crate::note::{
+    ListedNote, Note, NoteColor, NoteId, NoteSort, NoteStore, Timestamp, WindowRect,
+};
 use crate::saver::Saver;
 use crate::storage;
 use crate::theme::{self, AppTheme};
@@ -78,6 +80,8 @@ enum RowAction {
     ArmDelete(NoteId),
     /// Confirmed delete.
     Delete(NoteId),
+    /// Star the note (list it first), or unstar it.
+    ToggleStar(NoteId),
 }
 
 /// A message shown at the top of the manager window.
@@ -487,33 +491,54 @@ impl AppState {
                 }
                 None => {}
             }
+            let mut sort = self.store.sort;
             if self.store.notes.is_empty() {
                 ui.weak("No notes yet. Click \"+ New note\" or press Ctrl+N.");
             } else {
-                ui.add(
-                    TextEdit::singleline(&mut self.search)
-                        .hint_text("Search notes")
-                        .desired_width(f32::INFINITY),
-                )
-                .accessible_name("Search notes");
+                // Right to left: the sort picker takes its width, the search box the rest. The
+                // `horizontal` row limits it to one line; alone it would fill the window height.
+                ui.horizontal(|ui| {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::ComboBox::from_id_salt("sort")
+                            .selected_text(sort.label())
+                            .show_ui(ui, |ui| {
+                                for option in NoteSort::ALL {
+                                    ui.selectable_value(&mut sort, option, option.label());
+                                }
+                            })
+                            .response
+                            .on_hover_text("Order of the list (starred notes come first)")
+                            .accessible_name("Sort notes");
+                        ui.add(
+                            TextEdit::singleline(&mut self.search)
+                                .hint_text("Search notes")
+                                .desired_width(ui.available_width()),
+                        )
+                        .accessible_name("Search notes");
+                    });
+                });
             }
             // Lowercased once per frame; each note is then compared without allocating.
             let query = self.search.trim().to_lowercase();
+            let now = Timestamp::now();
             let mut action = None;
-            let mut shown = 0_usize;
             egui::ScrollArea::vertical()
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    for note in self.store.notes.iter().filter(|note| note.matches(&query)) {
-                        shown += 1;
-                        action = note_row(ui, note, self.pending_delete).or(action);
+                    let listed = self.store.listed(&query);
+                    for entry in &listed {
+                        action = note_row(ui, entry, self.pending_delete, now).or(action);
                     }
-                    if shown == 0 && !self.store.notes.is_empty() {
+                    if listed.is_empty() && !self.store.notes.is_empty() {
                         ui.weak("No matching notes.");
                     }
                 });
             if let Some(action) = action {
                 self.apply_row_action(&ctx, action);
+            }
+            if sort != self.store.sort {
+                self.store.sort = sort;
+                self.mark_dirty();
             }
         });
     }
@@ -626,6 +651,12 @@ impl AppState {
                 self.store.remove(id);
                 self.mark_dirty();
             }
+            RowAction::ToggleStar(id) => {
+                if let Some(note) = self.store.get_mut(id) {
+                    note.starred = !note.starred;
+                    self.mark_dirty();
+                }
+            }
         }
     }
 
@@ -684,6 +715,7 @@ impl AppState {
             .show(ui, |ui| {
                 if editor::show(ui, editor_id(id), &mut note.text, markup, command) {
                     changed = true;
+                    note.modified = Some(Timestamp::now());
                     let title = note.title();
                     let stale = ui.input(|input| input.viewport().title.as_deref() != Some(&title));
                     if stale {
@@ -799,15 +831,29 @@ fn toolbar(ui: &mut Ui, note: &mut Note, changed: &mut bool) -> Option<EditComma
 /// # Returns
 ///
 /// The action the user triggered on this row, if any.
-fn note_row(ui: &mut Ui, note: &Note, pending_delete: Option<NoteId>) -> Option<RowAction> {
+fn note_row(
+    ui: &mut Ui,
+    entry: &ListedNote<'_>,
+    pending_delete: Option<NoteId>,
+    now: Timestamp,
+) -> Option<RowAction> {
+    let note = entry.note;
     let confirming = pending_delete == Some(note.id);
-    let (open, delete) = egui::Sides::new().shrink_left().truncate().show(
+    let (open, (star, delete)) = egui::Sides::new().shrink_left().truncate().show(
         ui,
         |ui| {
             let (swatch, _) = ui.allocate_exact_size(egui::vec2(6.0, 18.0), Sense::hover());
             ui.painter().rect_filled(swatch, 2.0, note.color.accent());
-            ui.add(Button::selectable(note.open, note.title()).truncate())
-                .clicked()
+            let title = Button::selectable(note.open, entry.title.as_ref()).truncate();
+            let response = ui.add(title);
+            // `on_hover_ui` builds the text only while hovered, not for every row every frame.
+            let response = match note.modified {
+                Some(modified) => response.on_hover_ui(|ui| {
+                    ui.label(format!("Edited {}", modified.ago(now)));
+                }),
+                None => response,
+            };
+            response.clicked()
         },
         |ui| {
             let label = if confirming {
@@ -815,14 +861,21 @@ fn note_row(ui: &mut Ui, note: &Note, pending_delete: Option<NoteId>) -> Option<
             } else {
                 RichText::new("Delete")
             };
-            ui.small_button(label).clicked()
+            // Right to left: Delete is drawn first, so it sits at the far right.
+            let delete = ui.small_button(label).clicked();
+            let star = ui
+                .add(Button::selectable(note.starred, "Star").small())
+                .on_hover_text("List this note first")
+                .clicked();
+            (star, delete)
         },
     );
-    match (open, delete, confirming) {
-        (_, true, true) => Some(RowAction::Delete(note.id)),
-        (_, true, false) => Some(RowAction::ArmDelete(note.id)),
-        (true, false, _) => Some(RowAction::Open(note.id)),
-        (false, false, _) => None,
+    match (open, star, delete, confirming) {
+        (_, _, true, true) => Some(RowAction::Delete(note.id)),
+        (_, _, true, false) => Some(RowAction::ArmDelete(note.id)),
+        (_, true, false, _) => Some(RowAction::ToggleStar(note.id)),
+        (true, false, false, _) => Some(RowAction::Open(note.id)),
+        (false, false, false, _) => None,
     }
 }
 
@@ -1372,13 +1425,52 @@ mod tests {
 
         #[test]
         fn typing_edits_the_note() {
-            let (state, _dir) = temp_state(1);
+            let (mut state, _dir) = temp_state(1);
+            state.store.notes[0].modified = None;
             let mut harness = note_window(state);
             let editor = harness.get_by_role(Role::MultilineTextInput);
             editor.focus();
             editor.type_text("milk");
             harness.run();
             assert_eq!(first_note(&harness).text, "milk");
+            assert!(first_note(&harness).modified.is_some());
+        }
+
+        #[test]
+        fn star_button_lists_the_note_first() {
+            let (mut state, _dir) = temp_state(2);
+            state.store.sort = NoteSort::Created;
+            state.store.notes[0].text = String::from("First");
+            state.store.notes[1].text = String::from("Second");
+            let mut harness = manager(state);
+            let row_top = |harness: &Harness<'_, AppState>, label: &str| {
+                harness.get_by_label(label).rect().min.y
+            };
+            assert!(row_top(&harness, "First") < row_top(&harness, "Second"));
+
+            // Each row has a Star button; the second one belongs to "Second".
+            harness
+                .get_all_by_label("Star")
+                .nth(1)
+                .expect("two rows")
+                .click();
+            harness.run();
+
+            assert!(harness.state().store.notes[1].starred);
+            assert!(harness.state().dirty_since.is_some());
+            assert!(row_top(&harness, "Second") < row_top(&harness, "First"));
+        }
+
+        #[test]
+        fn sort_picker_changes_and_saves_the_order() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = manager(state);
+            harness.get_by_label("Sort notes").click();
+            harness.run();
+            harness.get_by_label("Title").click();
+            harness.run();
+            assert_eq!(harness.state().store.sort, NoteSort::Title);
+            assert!(harness.state().dirty_since.is_some());
         }
     }
 

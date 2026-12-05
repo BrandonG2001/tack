@@ -29,6 +29,9 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 The small **Tack** window lists all notes. Click a note to open it (or bring it to the
 front), use **+ New note** or **Ctrl+N** to create one, and pick a theme from the drop-down.
 Type in the **Search notes** box to show only notes containing that text (case is ignored).
+The picker next to it sorts the list by last edited (the default), title, color or creation
+order; **Star** keeps a note at the top whatever the order. Hover over a note to see when it
+was last edited.
 Deleting a note from the list takes two clicks (Delete, then Confirm). If you close a note
 that has no text, it is deleted automatically. **Gather** moves every open note next to the
 list window, which brings back notes left off-screen after unplugging a monitor. **Export** (at
@@ -163,6 +166,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/main.rs`     | Entry point: lock, load notes, start the GUI, startup errors  |
 | `src/lib.rs`      | Library root listing the modules below                        |
 | `benches/core.rs` | Criterion benchmarks                                          |
+| `tests/fixtures/` | Notes files saved by older versions, to test format upgrades  |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/autostart.rs`| Start with the computer (registry on Windows, XDG on Linux)   |

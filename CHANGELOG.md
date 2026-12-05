@@ -11,9 +11,15 @@ All notable changes to this project are documented here. The format is based on
 - **Start with computer** checkbox in the list window: Tack starts hidden in the tray when
   you sign in (Windows `Run` registry key, Linux XDG autostart). An existing entry is updated
   if the app has moved. `tack --hidden` starts with every window hidden when there is a tray.
+- **Sorting** in the list window by last edited (default), title, color or creation order,
+  and a **Star** button that keeps a note at the top. Hovering a note shows when it was last
+  edited.
 
 ### Changed
 
+- Notes file format version 2 adds the last-edited time, the star and the sort order.
+  Version 1 files are upgraded on load; Tack 0.2 refuses version 2 files instead of dropping
+  the new fields. A version 1 file is kept in `tests/fixtures` to test the upgrade.
 - Closing the list window now hides every window and keeps Tack running in the tray. Quit
   from the tray menu to exit. Without a tray icon, closing still quits.
 
