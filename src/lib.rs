@@ -6,6 +6,7 @@
 pub mod app;
 pub mod editing;
 pub mod editor;
+pub mod export;
 pub mod markup;
 pub mod note;
 pub mod saver;

@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format is based on
   `- [ ] ` also starts one, Enter continues the list, and checked items are struck through.
 - **Clickable links**: `http://` and `https://` addresses are underlined in the accent color.
   Ctrl+click opens them in the default browser; a plain click still edits the text.
+- **Markdown export**: the Export button saves every note as a `.md` file in a new
+  `Tack export` folder in Documents, never overwriting an earlier export.
 - Screen-reader names for the theme picker and the note editor.
 - Release workflow: pushing a `v*` tag publishes Windows x64, Linux x64 and Linux ARM64
   archives with checksums and the changelog section as release notes.

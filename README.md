@@ -29,7 +29,9 @@ front), use **+ New note** or **Ctrl+N** to create one, and pick a theme from th
 Type in the **Search notes** box to show only notes containing that text (case is ignored).
 Deleting a note from the list takes two clicks (Delete, then Confirm). If you close a note
 that has no text, it is deleted automatically. **Gather** moves every open note next to the
-list window, which brings back notes left off-screen after unplugging a monitor.
+list window, which brings back notes left off-screen after unplugging a monitor. **Export** (at
+the bottom) saves every note as a Markdown file in a new `Tack export` folder in your
+Documents folder; underline becomes `<u>...</u>` since Markdown has no underline syntax.
 
 ### Formatting
 
@@ -149,6 +151,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
+| `src/export.rs`   | Markdown export                                               |
 | `src/markup.rs`   | Markup parser and text layout                                 |
 | `src/note.rs`     | Note data model                                               |
 | `src/saver.rs`    | Background thread that writes the notes file                  |

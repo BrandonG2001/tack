@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 use std::ops::RangeInclusive;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -18,6 +18,7 @@ use eframe::egui::{
 };
 
 use crate::editor::{self, COMMANDS, EditCommand};
+use crate::export;
 use crate::markup::MarkupTheme;
 use crate::note::{Note, NoteColor, NoteId, NoteStore, WindowRect};
 use crate::saver::Saver;
@@ -77,6 +78,15 @@ enum RowAction {
     Delete(NoteId),
 }
 
+/// A message shown at the top of the manager window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Status {
+    /// The outcome of something the user did, e.g. an export.
+    Info(String),
+    /// Something went wrong, e.g. the notes could not be saved.
+    Error(String),
+}
+
 /// State shared by the manager window and every note window.
 struct AppState {
     store: NoteStore,
@@ -84,8 +94,8 @@ struct AppState {
     saver: Saver,
     /// When the oldest unsaved change happened.
     dirty_since: Option<Instant>,
-    /// Last error to show in the manager window.
-    status: Option<String>,
+    /// Message shown at the top of the manager window.
+    status: Option<Status>,
     bold_family: Option<FontFamily>,
     markup: MarkupTheme,
     /// Placement each open window was created with. Kept fixed while the window is open so
@@ -93,6 +103,8 @@ struct AppState {
     spawn_rects: HashMap<NoteId, Option<WindowRect>>,
     /// Note awaiting delete confirmation.
     pending_delete: Option<NoteId>,
+    /// Folder in which Markdown exports are created.
+    export_parent: PathBuf,
     /// Text typed into the manager search box.
     search: String,
 }
@@ -153,6 +165,10 @@ impl TackApp {
         // A finished write may carry an error to show, so the manager window repaints after
         // each one. `Context` is a cheap handle that may be used from any thread.
         let repaint = ctx.clone();
+        // Exports go to the user's documents, or next to the notes if there is no such folder.
+        let export_parent = dirs::document_dir()
+            .or_else(|| data_path.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
         let saver = Saver::spawn(data_path, move || {
             repaint.request_repaint_of(ViewportId::ROOT)
         })?;
@@ -161,7 +177,8 @@ impl TackApp {
                 store,
                 saver,
                 dirty_since: None,
-                status,
+                status: status.map(Status::Error),
+                export_parent,
                 bold_family,
                 markup,
                 spawn_rects: HashMap::new(),
@@ -222,11 +239,13 @@ impl AppState {
     /// Show the outcome of the latest finished write, then save once [`SAVE_DELAY`] has passed
     /// since the first unsaved change.
     fn maybe_save(&mut self, ctx: &Context) {
-        if let Some(result) = self.saver.latest_result() {
-            // A successful save also clears an older message, as the notes are safe now.
-            self.status = result
-                .err()
-                .map(|error| format!("Could not save notes: {error}"));
+        match self.saver.latest_result() {
+            Some(Err(error)) => {
+                self.status = Some(Status::Error(format!("Could not save notes: {error}")));
+            }
+            // The notes are safe now, so an older error no longer applies.
+            Some(Ok(())) if matches!(self.status, Some(Status::Error(_))) => self.status = None,
+            Some(Ok(())) | None => {}
         }
         let Some(since) = self.dirty_since else {
             return;
@@ -309,6 +328,24 @@ impl AppState {
     /// Draw the manager window listing all notes.
     fn manager_ui(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        // The footer is laid out first so the note list cannot push it out of the window.
+        let has_notes = !self.store.notes.is_empty();
+        let (_, export) = egui::Panel::bottom("manager_footer")
+            .show(ui, |ui| {
+                egui::Sides::new().show(
+                    ui,
+                    |ui| ui.weak("Ctrl+scroll to zoom"),
+                    |ui| {
+                        ui.add_enabled(has_notes, Button::new("Export").small())
+                            .on_hover_text("Save every note as a Markdown file in Documents")
+                            .clicked()
+                    },
+                )
+            })
+            .inner;
+        if export {
+            self.export_notes();
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut theme = self.store.theme;
             // Both closures borrow `self`, so they only report clicks; the actions run after.
@@ -352,8 +389,14 @@ impl AppState {
             }
             ui.separator();
 
-            if let Some(status) = &self.status {
-                ui.colored_label(ui.visuals().error_fg_color, status);
+            match &self.status {
+                Some(Status::Info(message)) => {
+                    ui.label(message);
+                }
+                Some(Status::Error(message)) => {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
+                }
+                None => {}
             }
             if self.store.notes.is_empty() {
                 ui.weak("No notes yet. Click \"+ New note\" or press Ctrl+N.");
@@ -380,11 +423,23 @@ impl AppState {
                         ui.weak("No matching notes.");
                     }
                 });
-            ui.weak("Ctrl+scroll to zoom");
             if let Some(action) = action {
                 self.apply_row_action(&ctx, action);
             }
         });
+    }
+
+    /// Write every note as a Markdown file into a new folder and report where.
+    fn export_notes(&mut self) {
+        self.status = Some(
+            match export::export_markdown(&self.store, &self.export_parent) {
+                Ok((dir, count)) => {
+                    let noun = if count == 1 { "note" } else { "notes" };
+                    Status::Info(format!("Exported {count} {noun} to {}", dir.display()))
+                }
+                Err(error) => Status::Error(format!("Could not export notes: {error}")),
+            },
+        );
     }
 
     /// Line up every open note next to the manager window.
@@ -639,6 +694,7 @@ mod tests {
             saver: Saver::spawn(PathBuf::new(), || {}).expect("saver thread"),
             dirty_since: None,
             status: None,
+            export_parent: PathBuf::new(),
             bold_family: None,
             markup: AppTheme::Dark.markup_theme(None),
             spawn_rects: HashMap::new(),
@@ -776,7 +832,7 @@ mod tests {
     mod gui {
         use egui::{Event, MouseWheelSource, MouseWheelUnit, Role, TouchPhase};
         use egui_kittest::Harness;
-        use egui_kittest::kittest::Queryable as _;
+        use egui_kittest::kittest::{NodeT as _, Queryable as _};
         use tempfile::TempDir;
 
         use super::*;
@@ -867,6 +923,36 @@ mod tests {
             harness.get_by_label("Search notes").type_text("zzz");
             harness.run();
             assert!(harness.query_by_label("No matching notes.").is_some());
+        }
+
+        #[test]
+        fn export_button_writes_markdown_and_reports_the_folder() {
+            let (mut state, dir) = temp_state(2);
+            state.store.notes[0].text = String::from("Groceries\n\u{2022} milk");
+            state.store.notes[1].text = String::from("Work");
+            state.export_parent = dir.path().to_path_buf();
+            let mut harness = manager(state);
+            harness.get_by_label("Export").click();
+            harness.run();
+
+            let folder = dir.path().join("Tack export");
+            let groceries = std::fs::read_to_string(folder.join("Groceries.md")).expect("file");
+            assert_eq!(groceries, "Groceries\n- milk");
+            let message = format!("Exported 2 notes to {}", folder.display());
+            assert_eq!(harness.state().status, Some(Status::Info(message.clone())));
+            assert!(harness.query_by_label(&message).is_some());
+        }
+
+        #[test]
+        fn export_is_disabled_without_notes() {
+            let (state, _dir) = temp_state(0);
+            let harness = manager(state);
+            assert!(
+                harness
+                    .get_by_label("Export")
+                    .accesskit_node()
+                    .is_disabled()
+            );
         }
 
         #[test]

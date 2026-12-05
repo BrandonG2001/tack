@@ -213,14 +213,16 @@ impl StyleSet {
 
 /// A validated formatting marker found inside a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Marker {
+pub(crate) struct Marker {
     /// Byte offset relative to the scanned text.
-    start: usize,
-    style: InlineStyle,
+    pub(crate) start: usize,
+    /// The style this marker opens or closes.
+    pub(crate) style: InlineStyle,
 }
 
 impl Marker {
-    const fn end(self) -> usize {
+    /// Byte offset just past the marker.
+    pub(crate) const fn end(self) -> usize {
         self.start + self.style.marker().len()
     }
 }
@@ -257,11 +259,11 @@ fn link_len(text: &str) -> Option<usize> {
 
 /// Formatting markers and links found in one line, with buffers reused from line to line.
 #[derive(Debug, Default)]
-struct LineTokens {
+pub(crate) struct LineTokens {
     /// Paired formatting markers, in order.
-    markers: Vec<Marker>,
+    pub(crate) markers: Vec<Marker>,
     /// Byte ranges of links, in order. Links never contain markers.
-    links: Vec<Range<usize>>,
+    pub(crate) links: Vec<Range<usize>>,
 }
 
 impl LineTokens {
@@ -274,7 +276,7 @@ impl LineTokens {
     /// # Arguments
     ///
     /// * `line` - Text of one line (no newline); the previous line's tokens are cleared first
-    fn scan(&mut self, line: &str) {
+    pub(crate) fn scan(&mut self, line: &str) {
         let Self { markers, links } = self;
         markers.clear();
         links.clear();
