@@ -35,6 +35,7 @@ All notable changes to this project are documented here. The format is based on
   font folders and `/usr/local/share/fonts`, not only at fixed paths under `/usr/share/fonts`.
   Each face's weight is checked, and a font egui cannot read is skipped instead of stopping
   the app.
+- The README's memory figures are corrected: an open note window costs about 1 MB, not 30 MB.
 
 ## [0.2.0] - 2026-12-04
 

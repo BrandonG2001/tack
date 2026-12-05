@@ -199,9 +199,9 @@ and that version's changelog section as the notes. The Linux binaries are built 
   system font discovery. The release binary is about 5 MB.
 - Parsing and styling are a single O(n) pass per frame, and frames only happen on input.
   egui caches the styled text layout, so an unchanged note is never laid out again.
-- Most of the memory use is the GPU driver: about 70 MB with only the list window open, and
-  about 30 MB more per open note window, almost all of it the OpenGL driver. The app's own
-  data is a few megabytes.
+- Most of the memory use is the OpenGL driver, loaded once: about 65 MB with only the list
+  window open on Windows. Each open note window adds about 1 MB, so 10 open notes use about
+  75 MB in all (measured with the release build). The app's own data is a few megabytes.
 
 ## License
 
