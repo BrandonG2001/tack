@@ -13,7 +13,8 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
   Enter, nesting with Tab / Shift+Tab, and automatic renumbering.
 - **One window per note**: each note window repaints independently and only on input, so idle
   CPU usage is zero.
-- **Autosave**: changes are written to disk atomically about half a second after you type.
+- **Autosave**: changes are written to disk atomically about half a second after you type, on a
+  background thread so a slow disk never interrupts typing.
 - **Themes**: Dark (default), Light, Dark blue, and Gray.
 - **Zoom**: Ctrl+scroll wheel (or Ctrl+Plus / Ctrl+Minus) in any window.
 - **Portable mode**: keep the notes next to the executable (see below).
@@ -148,6 +149,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
 | `src/markup.rs`   | Markup parser and text layout                                 |
 | `src/note.rs`     | Note data model                                               |
+| `src/saver.rs`    | Background thread that writes the notes file                  |
 | `src/storage.rs`  | JSON load/save, data location, single-instance lock           |
 | `src/theme.rs`    | Themes and system font loading                                |
 

@@ -225,28 +225,45 @@ pub fn load(path: &Path) -> Result<NoteStore, StorageError> {
     Ok(store)
 }
 
-/// Durably and atomically save notes to `path`, creating parent directories as needed.
+/// Serialize notes into the bytes of a notes file.
+///
+/// Compact JSON: the smallest file and the fastest to write.
+#[must_use]
+pub fn to_bytes(store: &NoteStore) -> Vec<u8> {
+    // Plain structs, strings and numbers always serialize, so this cannot fail.
+    serde_json::to_vec(store).expect("NoteStore always serializes to JSON")
+}
+
+/// Durably and atomically replace the file at `path` with `bytes`, creating parent
+/// directories as needed.
 ///
 /// The data is written to a temporary file, flushed to the disk, and then renamed over the
-/// target, so neither a crash nor a power loss can leave a truncated notes file.
+/// target, so neither a crash nor a power loss can leave a truncated file.
 ///
 /// # Errors
 ///
 /// Returns [`StorageError::Io`] if any filesystem operation fails.
-pub fn save(path: &Path, store: &NoteStore) -> Result<(), StorageError> {
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
     create_parent(path)?;
-    // Compact JSON: smallest file and fastest to write. Serializing plain data cannot fail.
-    let bytes = serde_json::to_vec(store).expect("NoteStore always serializes to JSON");
     let temp = path.with_extension("json.tmp");
     // The file is closed at the end of this block: Windows cannot rename an open file.
     {
         let mut file = File::create(&temp).map_err(io_error(&temp))?;
-        file.write_all(&bytes)
+        file.write_all(bytes)
             .and_then(|()| file.sync_all())
             .map_err(io_error(&temp))?;
     }
     // `rename` replaces an existing file on both Windows and Unix.
     fs::rename(&temp, path).map_err(io_error(path))
+}
+
+/// Durably and atomically save notes to `path`: [`to_bytes`] then [`write_atomic`].
+///
+/// # Errors
+///
+/// Returns [`StorageError::Io`] if any filesystem operation fails.
+pub fn save(path: &Path, store: &NoteStore) -> Result<(), StorageError> {
+    write_atomic(path, &to_bytes(store))
 }
 
 /// Move a corrupt notes file aside so it is not overwritten by the next save.

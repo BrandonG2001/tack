@@ -66,7 +66,7 @@ fn run() -> anyhow::Result<()> {
     eframe::run_native(
         APP_NAME,
         native_options(viewport),
-        Box::new(move |cc| Ok(Box::new(TackApp::new(cc, store, data_path, status)))),
+        Box::new(move |cc| Ok(Box::new(TackApp::new(cc, store, data_path, status)?))),
     )
     // eframe's error type is not `Send + Sync`, so convert it to text for `anyhow`.
     .map_err(|error| anyhow!("failed to start the GUI: {error}"))

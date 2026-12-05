@@ -25,6 +25,9 @@ All notable changes to this project are documented here. The format is based on
 ### Changed
 
 - The code is now a library plus a thin executable, so benchmarks and doc examples can use it.
+- Autosave writes and flushes the notes file on a background thread instead of the UI thread.
+  If several saves queue up behind a slow disk, only the newest is written. Closing the app
+  still waits for the last save.
 
 ### Fixed
 

@@ -20,6 +20,7 @@ use eframe::egui::{
 use crate::editor::{self, COMMANDS, EditCommand};
 use crate::markup::MarkupTheme;
 use crate::note::{Note, NoteColor, NoteId, NoteStore, WindowRect};
+use crate::saver::Saver;
 use crate::storage;
 use crate::theme::{self, AppTheme};
 
@@ -79,7 +80,8 @@ enum RowAction {
 /// State shared by the manager window and every note window.
 struct AppState {
     store: NoteStore,
-    data_path: PathBuf,
+    /// Writes notes to disk on a background thread.
+    saver: Saver,
     /// When the oldest unsaved change happened.
     dirty_since: Option<Instant>,
     /// Last error to show in the manager window.
@@ -133,22 +135,31 @@ impl TackApp {
     /// * `store` - Notes loaded from disk
     /// * `data_path` - Where notes are saved
     /// * `status` - A startup message to show (e.g. a recovered corrupt file)
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the background saver thread cannot be started.
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         store: NoteStore,
         data_path: PathBuf,
         status: Option<String>,
-    ) -> Self {
+    ) -> std::io::Result<Self> {
         let ctx = &cc.egui_ctx;
         let bold_family = theme::install_fonts(ctx);
         store.theme.apply(ctx);
         ctx.set_zoom_factor(store.zoom.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end()));
         let markup = store.theme.markup_theme(bold_family.clone());
-        Self {
+        // A finished write may carry an error to show, so the manager window repaints after
+        // each one. `Context` is a cheap handle that may be used from any thread.
+        let repaint = ctx.clone();
+        let saver = Saver::spawn(data_path, move || {
+            repaint.request_repaint_of(ViewportId::ROOT)
+        })?;
+        Ok(Self {
             state: Arc::new(RwLock::new(AppState {
                 store,
-                data_path,
+                saver,
                 dirty_since: None,
                 status,
                 bold_family,
@@ -157,7 +168,7 @@ impl TackApp {
                 pending_delete: None,
                 search: String::new(),
             })),
-        }
+        })
     }
 }
 
@@ -187,6 +198,9 @@ impl eframe::App for TackApp {
         if state.dirty_since.is_some() {
             state.save_now();
         }
+        // Wait for the last write; the window is already gone, so there is nobody left to
+        // show an error to.
+        state.saver.finish();
     }
 }
 
@@ -196,16 +210,24 @@ impl AppState {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
 
-    /// Write notes to disk, remembering any error for display.
+    /// Hand a snapshot of the notes to the saver thread.
+    ///
+    /// Serializing takes about a millisecond for a megabyte of notes; writing and flushing to
+    /// the disk, the slow part, happens on the saver thread.
     fn save_now(&mut self) {
         self.dirty_since = None;
-        self.status = storage::save(&self.data_path, &self.store)
-            .err()
-            .map(|error| format!("Could not save notes: {error}"));
+        self.saver.save(storage::to_bytes(&self.store));
     }
 
-    /// Save once [`SAVE_DELAY`] has passed since the first unsaved change.
+    /// Show the outcome of the latest finished write, then save once [`SAVE_DELAY`] has passed
+    /// since the first unsaved change.
     fn maybe_save(&mut self, ctx: &Context) {
+        if let Some(result) = self.saver.latest_result() {
+            // A successful save also clears an older message, as the notes are safe now.
+            self.status = result
+                .err()
+                .map(|error| format!("Could not save notes: {error}"));
+        }
         let Some(since) = self.dirty_since else {
             return;
         };
@@ -613,7 +635,8 @@ mod tests {
         }
         AppState {
             store,
-            data_path: PathBuf::new(),
+            // Never asked to save, so it never writes to this empty path.
+            saver: Saver::spawn(PathBuf::new(), || {}).expect("saver thread"),
             dirty_since: None,
             status: None,
             bold_family: None,
@@ -693,13 +716,45 @@ mod tests {
     #[test]
     fn save_now_writes_file_and_clears_dirty_flag() {
         let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("notes.json");
         let mut state = state_with_notes(1);
-        state.data_path = dir.path().join("notes.json");
+        state.saver = Saver::spawn(path.clone(), || {}).expect("saver");
         state.mark_dirty();
         state.save_now();
         assert!(state.dirty_since.is_none());
-        assert!(state.status.is_none());
-        assert_eq!(storage::load(&state.data_path).expect("load"), state.store);
+        assert!(matches!(state.saver.finish(), Some(Ok(()))));
+        assert_eq!(storage::load(&path).expect("load"), state.store);
+    }
+
+    /// Run `maybe_save` every millisecond until `done` holds, failing after five seconds.
+    fn poll_until(state: &mut AppState, done: impl Fn(&AppState) -> bool) {
+        let ctx = Context::default();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done(state) {
+            assert!(
+                Instant::now() < deadline,
+                "the saver thread never reported back"
+            );
+            state.maybe_save(&ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn failed_save_is_shown_and_cleared_by_the_next_success() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let blocked = dir.path().join("blocked");
+        // A directory where the notes file should be makes the write fail.
+        std::fs::create_dir(&blocked).expect("dir");
+        let mut state = state_with_notes(1);
+
+        state.saver = Saver::spawn(blocked, || {}).expect("saver");
+        state.save_now();
+        poll_until(&mut state, |state| state.status.is_some());
+
+        state.saver = Saver::spawn(dir.path().join("notes.json"), || {}).expect("saver");
+        state.save_now();
+        poll_until(&mut state, |state| state.status.is_none());
     }
 
     #[test]
@@ -732,7 +787,7 @@ mod tests {
         fn temp_state(count: usize) -> (AppState, TempDir) {
             let dir = tempfile::tempdir().expect("temp dir");
             let mut state = state_with_notes(count);
-            state.data_path = dir.path().join("notes.json");
+            state.saver = Saver::spawn(dir.path().join("notes.json"), || {}).expect("saver");
             (state, dir)
         }
 

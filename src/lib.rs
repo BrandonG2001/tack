@@ -8,5 +8,6 @@ pub mod editing;
 pub mod editor;
 pub mod markup;
 pub mod note;
+pub mod saver;
 pub mod storage;
 pub mod theme;
