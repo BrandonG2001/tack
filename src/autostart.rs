@@ -104,8 +104,12 @@ impl Autostart {
         }
     }
 
-    /// Whether the entry exists, first pointing an existing one at `exe`: the app may have
-    /// been moved (e.g. a portable copy) since the entry was made.
+    /// Whether this copy of Tack starts with the computer, first pointing the entry at `exe`
+    /// if the program it names is gone: the app was moved since the entry was made.
+    ///
+    /// An entry naming another copy that still exists is left alone, so starting a second
+    /// copy (say, a portable one) never takes over the first one's entry; for this copy the
+    /// setting then reads as off, and turning it on moves the entry here.
     ///
     /// # Arguments
     ///
@@ -113,7 +117,7 @@ impl Autostart {
     ///
     /// # Returns
     ///
-    /// `true` if Tack starts with the computer.
+    /// `true` if the entry starts this copy.
     ///
     /// # Errors
     ///
@@ -122,6 +126,11 @@ impl Autostart {
         let Some(current) = self.entry.read()? else {
             return Ok(false);
         };
+        let other_copy = platform::target(&current)
+            .is_some_and(|target| target.exists() && !same_file(&target, exe));
+        if other_copy {
+            return Ok(false);
+        }
         self.point_at(exe, Some(&current))?;
         Ok(true)
     }
@@ -157,6 +166,15 @@ fn utf8(path: &Path) -> Result<&str, AutostartError> {
         .ok_or_else(|| AutostartError::NonUnicodePath(path.to_path_buf()))
 }
 
+/// Whether two paths name the same file, comparing their full forms (on Windows that also
+/// ignores letter case), or the paths themselves if either cannot be resolved.
+fn same_file(first: &Path, second: &Path) -> bool {
+    match (first.canonicalize(), second.canonicalize()) {
+        (Ok(first), Ok(second)) => first == second,
+        _ => first == second,
+    }
+}
+
 /// Whether `error` only means the entry does not exist.
 fn is_not_found(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
@@ -166,7 +184,7 @@ fn is_not_found(error: &io::Error) -> bool {
 #[cfg(windows)]
 mod platform {
     use std::io;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use winreg::RegKey;
     use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
@@ -238,6 +256,12 @@ mod platform {
     /// Windows paths cannot contain `"`, so no escaping is needed.
     pub(super) fn contents(exe: &Path) -> Result<String, AutostartError> {
         Ok(format!("\"{}\" {HIDDEN_ARG}", utf8(exe)?))
+    }
+
+    /// The program a command from [`contents`] starts, or `None` if it is not in that form.
+    pub(super) fn target(command: &str) -> Option<PathBuf> {
+        let (path, _) = command.strip_prefix('"')?.split_once('"')?;
+        Some(PathBuf::from(path))
     }
 
     /// Deletes a test's registry key when dropped, like `tempfile::TempDir` for folders.
@@ -351,6 +375,40 @@ mod platform {
         quoted
     }
 
+    /// The program a `.desktop` file from [`contents`] starts, or `None` if its `Exec=` line
+    /// is not in that form. Undoes [`exec_quote`].
+    pub(super) fn target(contents: &str) -> Option<PathBuf> {
+        let exec = contents
+            .lines()
+            .find_map(|line| line.strip_prefix("Exec=\""))?;
+        let mut path = String::with_capacity(exec.len());
+        let mut rest = exec;
+        /// Each escape `exec_quote` writes, and the character it stands for.
+        const ESCAPES: [(&str, char); 5] = [
+            (r"\\\\", '\\'),
+            (r#"\\""#, '"'),
+            (r"\\`", '`'),
+            (r"\\$", '$'),
+            ("%%", '%'),
+        ];
+        loop {
+            let escape = ESCAPES.iter().find(|(escape, _)| rest.starts_with(escape));
+            if let Some(&(escape, character)) = escape {
+                path.push(character);
+                rest = &rest[escape.len()..];
+                continue;
+            }
+            // `chars().next()` takes the first character, like `rest[0]` in Python.
+            match rest.chars().next()? {
+                '"' => return Some(PathBuf::from(path)),
+                character => {
+                    path.push(character);
+                    rest = &rest[character.len_utf8()..];
+                }
+            }
+        }
+    }
+
     /// An entry in a throwaway folder, so tests never touch the real autostart folder.
     #[cfg(test)]
     pub(super) fn test_entry(_name: &str) -> (Entry, tempfile::TempDir) {
@@ -391,6 +449,42 @@ mod tests {
 
     fn exe(name: &str) -> PathBuf {
         std::env::temp_dir().join("Tack test").join(name)
+    }
+
+    #[test]
+    fn the_program_is_read_back_from_an_entry() {
+        let mut paths = vec![exe("tack"), PathBuf::from("/opt/my apps/tack")];
+        if cfg!(not(windows)) {
+            // Characters the `.desktop` format escapes; Windows paths cannot hold most of them.
+            paths.push(PathBuf::from(r#"/a"b$c`d\e%f/Tack.AppImage"#));
+        }
+        for path in paths {
+            let contents = platform::contents(&path).expect("contents");
+            assert_eq!(platform::target(&contents), Some(path));
+        }
+        assert_eq!(platform::target("something else"), None);
+    }
+
+    #[test]
+    fn refresh_leaves_another_existing_copy_its_entry() {
+        let (entry, _guard) = platform::test_entry("other copy");
+        let autostart = Autostart { entry };
+        let dir = tempfile::tempdir().expect("temp dir");
+        let first = dir.path().join("first");
+        std::fs::write(&first, "").expect("first copy");
+        autostart.set_enabled(true, &first).expect("enable");
+
+        let second = dir.path().join("second");
+        assert!(
+            !autostart.refresh(&second).expect("refresh"),
+            "off for the second copy"
+        );
+        let command = autostart.entry.read().expect("read").expect("entry kept");
+        assert_eq!(platform::target(&command), Some(first.clone()));
+        assert!(
+            autostart.refresh(&first).expect("refresh"),
+            "on for the first copy"
+        );
     }
 
     #[test]

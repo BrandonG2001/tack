@@ -31,6 +31,10 @@ All notable changes to this project are documented here. The format is based on
   release at start and once a day, and shows a **Download** link to its page when it is newer.
   It uses the system's `curl` (or `wget`), so Tack carries no HTTPS library, and it never
   downloads or installs anything.
+- **Settings** view of the list window (a button next to Trash): the version and project page,
+  the notes folder with an **Open** button and whether portable mode is on, where the log is,
+  **Start with computer**, **Check for updates**, and every keyboard shortcut. The two
+  checkboxes and the zoom hint moved there from the bottom of the list window.
 - Two dark note colors for dark themes, **Charcoal** and **Midnight**, with light toolbar text.
   Every note color's toolbar text now meets the WCAG AA contrast level (tested).
 - The notes file format is now version 3 (see `docs/notes-format.md`), for the update setting
@@ -44,6 +48,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- Starting a second copy of Tack (a portable one, or a newer download) pointed the
+  **Start with computer** entry at itself, so the copy you set up stopped starting at sign-in.
+  Now only a copy whose entry names a program that is gone takes the entry over.
 - Bold (or another style) applied twice to a selection across several lines added the markers
   again instead of removing them. Selecting `**wo` of a bold word and pressing Ctrl+B now
   removes the bold, and pressing a style shortcut twice with nothing selected takes the

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::ops::RangeInclusive;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use eframe::egui::{
 use crate::autostart::{self, Autostart};
 use crate::backup::{self, Backup};
 use crate::editor::{self, COMMANDS, EditCommand};
-use crate::error_log::ErrorLog;
+use crate::error_log::{ErrorLog, LOG_FILE_NAME};
 use crate::export;
 use crate::import;
 use crate::markup::MarkupTheme;
@@ -29,7 +30,7 @@ use crate::note::{
     ListedNote, Note, NoteColor, NoteId, NoteSort, NoteStore, TRASH_DAYS, Timestamp, WindowRect,
 };
 use crate::saver::Saver;
-use crate::storage;
+use crate::storage::{self, PORTABLE_DIR};
 use crate::theme::{self, AppTheme};
 use crate::tray::{Tray, TrayAction};
 use crate::update::{CHECK_INTERVAL, GitHub, Release, ReleaseSource, UpdateChecker, Version};
@@ -113,8 +114,20 @@ enum ListAction {
     /// Replace every note with the daily backup at this index: the first click asks for
     /// confirmation.
     RestoreBackup(usize),
-    /// Switch between the notes and the trash.
-    ShowTrash(bool),
+    /// Switch the list window to another view.
+    Show(ListView),
+}
+
+/// What the list window shows below its top row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ListView {
+    /// The notes, with search and sort.
+    #[default]
+    Notes,
+    /// Deleted notes and the daily backups.
+    Trash,
+    /// About Tack, its settings and the keyboard shortcuts.
+    Settings,
 }
 
 /// A delete for good that is waiting for its confirming second click.
@@ -179,8 +192,10 @@ struct AppState {
     confirming: Option<Confirm>,
     /// The note most recently trashed, offered for Undo until it leaves the trash.
     undo: Option<TrashedNote>,
-    /// Whether the list window shows the trash instead of the notes.
-    show_trash: bool,
+    /// What the list window shows.
+    view: ListView,
+    /// Whether the notes live in a `tack_data` folder next to the program.
+    portable: bool,
     /// The notes file, whose backups the trash view offers to restore.
     data_path: PathBuf,
     /// Daily backups, newest first, read when the trash view opens.
@@ -320,7 +335,9 @@ impl TackApp {
             spawn_rects: HashMap::new(),
             confirming: None,
             undo: None,
-            show_trash: false,
+            view: ListView::Notes,
+            // Before `data_path` below moves into the struct.
+            portable: storage::is_portable(&data_path),
             data_path,
             backups: Vec::new(),
             selected_backup: 0,
@@ -635,53 +652,43 @@ impl AppState {
         self.take_update_result();
         // The footer is laid out first so the note list cannot push it out of the window.
         let has_notes = self.store.active().next().is_some();
-        let has_autostart = self.autostart.is_some();
-        let mut starts_with_computer = self.starts_with_computer;
-        let mut check_updates = self.store.check_updates;
-        let show_trash = self.show_trash;
+        let view = self.view;
         let trash_label = format!("Trash ({})", self.store.trash_len());
-        let (_, (export, toggle_trash)) = egui::Panel::bottom("manager_footer")
+        let (export, picked_view) = egui::Panel::bottom("manager_footer")
             .show(ui, |ui| {
-                if has_autostart {
-                    ui.checkbox(&mut starts_with_computer, "Start with computer")
-                        .on_hover_text("Start Tack in the tray when you sign in");
-                }
-                ui.checkbox(&mut check_updates, "Check for updates")
-                    .on_hover_text(
-                        "Once a day, ask GitHub whether a newer Tack is out. Nothing about you \
-                         or your notes is sent, and nothing is installed.",
-                    );
-                egui::Sides::new().show(
-                    ui,
-                    |ui| ui.weak("Ctrl+scroll to zoom"),
-                    |ui| {
-                        // Right to left: Export is drawn first, so it sits at the far right.
-                        let export = ui
-                            .add_enabled(has_notes, Button::new("Export").small())
-                            .on_hover_text("Save every note as a Markdown file in Documents")
-                            .clicked();
-                        let trash = ui
-                            .add(Button::selectable(show_trash, trash_label).small())
-                            .on_hover_text("Show deleted notes")
-                            .clicked();
-                        (export, trash)
-                    },
-                )
+                // The zoom keys are listed in Settings, with the other shortcuts.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    // Right to left: Export is drawn first, so it sits at the far right.
+                    let export = ui
+                        .add_enabled(has_notes, Button::new("Export").small())
+                        .on_hover_text("Save every note as a Markdown file in Documents")
+                        .clicked();
+                    let mut picked = None;
+                    for (target, label, hover) in [
+                        (ListView::Trash, trash_label.as_str(), "Show deleted notes"),
+                        (
+                            ListView::Settings,
+                            "Settings",
+                            "About Tack, settings, shortcuts",
+                        ),
+                    ] {
+                        let shown = view == target;
+                        let button = ui.add(Button::selectable(shown, label).small());
+                        if button.on_hover_text(hover).clicked() {
+                            // Clicking the open view's button goes back to the notes.
+                            picked = Some(if shown { ListView::Notes } else { target });
+                        }
+                    }
+                    (export, picked)
+                })
+                .inner
             })
             .inner;
         if export {
             self.export_notes();
         }
-        if toggle_trash {
-            self.apply_list_action(&ctx, ListAction::ShowTrash(!show_trash));
-        }
-        if starts_with_computer != self.starts_with_computer {
-            self.set_starts_with_computer(starts_with_computer);
-        }
-        if check_updates != self.store.check_updates {
-            self.store.check_updates = check_updates;
-            self.mark_dirty();
-            self.follow_update_setting(&ctx);
+        if let Some(picked) = picked_view {
+            self.apply_list_action(&ctx, ListAction::Show(picked));
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut theme = self.store.theme;
@@ -745,10 +752,13 @@ impl AppState {
                         .on_hover_text("Open the release page in your browser");
                 });
             }
-            let action = if self.show_trash {
-                self.trash_ui(ui)
-            } else {
-                self.notes_ui(ui, has_notes)
+            let action = match self.view {
+                ListView::Notes => self.notes_ui(ui, has_notes),
+                ListView::Trash => self.trash_ui(ui),
+                ListView::Settings => {
+                    self.settings_ui(ui);
+                    None
+                }
             };
             if let Some(action) = action {
                 self.apply_list_action(&ctx, action);
@@ -934,6 +944,69 @@ impl AppState {
                 }
             });
         action
+    }
+
+    /// Draw the settings part of the list window: the version, where the notes are kept, the
+    /// startup and update settings, and the keyboard shortcuts.
+    fn settings_ui(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let folder = self.data_path.parent().unwrap_or(&self.data_path);
+        let mut starts_with_computer = self.starts_with_computer;
+        let mut check_updates = self.store.check_updates;
+        let mut open_folder = false;
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                egui::Sides::new().show(
+                    ui,
+                    |ui| ui.strong(format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"))),
+                    |ui| ui.hyperlink_to("Project page", env!("CARGO_PKG_REPOSITORY")),
+                );
+                ui.separator();
+                egui::Sides::new().show(
+                    ui,
+                    |ui| ui.label("Notes folder"),
+                    |ui| {
+                        open_folder = ui
+                            .small_button("Open")
+                            .on_hover_text("Show the folder in the file manager")
+                            .clicked();
+                    },
+                );
+                ui.weak(folder.display().to_string());
+                if self.portable {
+                    ui.label(format!(
+                        "Portable mode: the {PORTABLE_DIR} folder next to Tack."
+                    ));
+                }
+                ui.weak(format!(
+                    "Backups are in its backups folder, and errors are logged to {LOG_FILE_NAME}."
+                ));
+                ui.separator();
+                if self.autostart.is_some() {
+                    ui.checkbox(&mut starts_with_computer, "Start with computer")
+                        .on_hover_text("Start Tack in the tray when you sign in");
+                }
+                ui.checkbox(&mut check_updates, "Check for updates")
+                    .on_hover_text(
+                        "Once a day, ask GitHub whether a newer Tack is out. Nothing about you \
+                         or your notes is sent, and nothing is installed.",
+                    );
+                ui.separator();
+                ui.strong("Keyboard shortcuts");
+                shortcuts_grid(ui, &ctx);
+            });
+        if open_folder && let Err(error) = open_in_file_manager(folder) {
+            self.set_status(Status::Error(format!("Could not open the folder: {error}")));
+        }
+        if starts_with_computer != self.starts_with_computer {
+            self.set_starts_with_computer(starts_with_computer);
+        }
+        if check_updates != self.store.check_updates {
+            self.store.check_updates = check_updates;
+            self.mark_dirty();
+            self.follow_update_setting(&ctx);
+        }
     }
 
     /// Write every note as a Markdown file into a new folder and report where.
@@ -1147,9 +1220,9 @@ impl AppState {
             ListAction::RestoreBackup(index) => {
                 self.confirming = Some(Confirm::RestoreBackup(index));
             }
-            ListAction::ShowTrash(show) => {
-                self.show_trash = show;
-                if show {
+            ListAction::Show(view) => {
+                self.view = view;
+                if view == ListView::Trash {
                     self.refresh_backups();
                 }
             }
@@ -1322,6 +1395,66 @@ fn toolbar(ui: &mut Ui, note: &mut Note, changed: &mut bool) -> Option<EditComma
     command
 }
 
+/// Draw the keyboard shortcuts as a two-column table: what it does, and the keys.
+fn shortcuts_grid(ui: &mut Ui, ctx: &Context) {
+    // `format_shortcut` spells the keys the platform's way ("Ctrl+B"); the rest are mouse or
+    // list keys with no `KeyboardShortcut`.
+    let shortcut = |keys: &KeyboardShortcut| ctx.format_shortcut(keys);
+    let rows = std::iter::once(("New note", shortcut(&NEW_NOTE)))
+        .chain(
+            COMMANDS
+                .iter()
+                .map(|spec| (spec.description, shortcut(&spec.shortcut))),
+        )
+        .chain([
+            (
+                "Indent / outdent a list item",
+                String::from("Tab / Shift+Tab"),
+            ),
+            ("Open a link", String::from("Ctrl+click")),
+            ("Zoom", String::from("Ctrl+scroll, Ctrl+Plus / Ctrl+Minus")),
+            ("Reset the zoom", String::from("Ctrl+0")),
+        ]);
+    egui::Grid::new("shortcuts")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for (action, keys) in rows {
+                ui.label(action);
+                ui.label(keys);
+                ui.end_row();
+            }
+        });
+}
+
+/// The command that shows `folder` in the system's file manager.
+fn file_manager_command(folder: &Path) -> Command {
+    // Explorer on Windows; elsewhere `xdg-open`, which opens the desktop's own file manager.
+    let program = if cfg!(windows) {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    let mut command = Command::new(program);
+    command.arg(folder);
+    command
+}
+
+/// Show `folder` in the system's file manager, without waiting for it.
+///
+/// # Errors
+///
+/// Returns an error if the file manager cannot be started.
+fn open_in_file_manager(folder: &Path) -> std::io::Result<()> {
+    let mut child = file_manager_command(folder).spawn()?;
+    // Waiting collects the exit status, so no finished process is left behind on Linux; a
+    // short-lived thread does it, as the file manager may stay open.
+    std::thread::Builder::new()
+        .name(String::from("tack-file-manager"))
+        .spawn(move || child.wait())?;
+    Ok(())
+}
+
 /// Draw the small color bar at the start of a list row.
 fn color_swatch(ui: &mut Ui, color: NoteColor) {
     let (swatch, _) = ui.allocate_exact_size(egui::vec2(6.0, 18.0), Sense::hover());
@@ -1448,7 +1581,8 @@ mod tests {
             spawn_rects: HashMap::new(),
             confirming: None,
             undo: None,
-            show_trash: false,
+            view: ListView::Notes,
+            portable: false,
             data_path: PathBuf::new(),
             backups: Vec::new(),
             selected_backup: 0,
@@ -1491,6 +1625,19 @@ mod tests {
             }
         };
         0.2126 * linear(color.r()) + 0.7152 * linear(color.g()) + 0.0722 * linear(color.b())
+    }
+
+    #[test]
+    fn the_file_manager_is_given_the_folder() {
+        let folder = Path::new("notes folder");
+        let command = file_manager_command(folder);
+        let expected = if cfg!(windows) {
+            "explorer"
+        } else {
+            "xdg-open"
+        };
+        assert_eq!(command.get_program(), expected);
+        assert_eq!(command.get_args().collect::<Vec<_>>(), [folder.as_os_str()]);
     }
 
     #[test]
@@ -1565,7 +1712,7 @@ mod tests {
         let ctx = Context::default();
         state.apply_list_action(&ctx, ListAction::EmptyTrash);
         assert_eq!(state.confirming, Some(Confirm::EmptyTrash));
-        state.apply_list_action(&ctx, ListAction::ShowTrash(false));
+        state.apply_list_action(&ctx, ListAction::Show(ListView::Notes));
         assert_eq!(state.confirming, None);
     }
 
@@ -1907,12 +2054,38 @@ mod tests {
             &harness.state().store.notes[0]
         }
 
+        /// The list window, switched to its settings view.
+        fn settings(state: AppState) -> Harness<'static, AppState> {
+            let mut harness = manager(state);
+            harness.get_by_label("Settings").click();
+            harness.run();
+            harness
+        }
+
+        #[test]
+        fn settings_show_the_version_and_notes_folder_then_go_back() {
+            let (mut state, dir) = temp_state(0);
+            state.data_path = dir.path().join("notes.json");
+            let mut harness = settings(state);
+            assert_eq!(harness.state().view, ListView::Settings);
+
+            let version = format!("Tack {}", env!("CARGO_PKG_VERSION"));
+            assert!(harness.query_by_label(&version).is_some());
+            let folder = dir.path().display().to_string();
+            assert!(harness.query_by_label(&folder).is_some());
+            assert!(harness.query_by_label("Bold").is_some(), "shortcuts listed");
+
+            harness.get_by_label("Settings").click();
+            harness.run();
+            assert_eq!(harness.state().view, ListView::Notes);
+        }
+
         #[test]
         fn start_with_computer_checkbox_writes_the_startup_entry() {
             let (mut state, _dir) = temp_state(0);
             let (autostart, _guard) = Autostart::for_tests("checkbox");
             state.autostart = Some(autostart);
-            let mut harness = manager(state);
+            let mut harness = settings(state);
 
             harness.get_by_label("Start with computer").click();
             harness.run();
@@ -1927,7 +2100,7 @@ mod tests {
         #[test]
         fn check_for_updates_shows_a_newer_release_until_turned_off() {
             let (state, _dir) = temp_state(0);
-            let mut harness = manager(state);
+            let mut harness = settings(state);
 
             harness.get_by_label("Check for updates").click();
             harness.run();
@@ -1959,7 +2132,7 @@ mod tests {
         #[test]
         fn start_with_computer_is_hidden_without_a_startup_entry() {
             let (state, _dir) = temp_state(0);
-            let harness = manager(state);
+            let harness = settings(state);
             assert!(harness.query_by_label("Start with computer").is_none());
         }
 

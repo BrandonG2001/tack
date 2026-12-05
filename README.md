@@ -71,18 +71,24 @@ On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and
 provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
 quits, as before.
 
-Tick **Start with computer** at the bottom of the list window to have Tack start in the tray
-when you sign in. On Windows this adds a `Tack` value under
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; on Linux it writes
-`~/.config/autostart/tack.desktop`. Running `tack --hidden` yourself does the same: it starts
-with every window hidden, unless there is no tray to bring them back from.
+**Settings** at the bottom of the list window shows the version, the notes folder (with an
+**Open** button, and whether portable mode is on), the two settings below and every keyboard
+shortcut. Click it again to go back to the notes.
 
-Tick **Check for updates** (off until you turn it on) to have Tack ask GitHub for the latest
-release when it starts and once a day after. When there is a newer one, the list window shows
-it with a **Download** link to its release page; Tack never downloads or installs anything
-itself. The request is an ordinary HTTPS `GET` of a public page that carries nothing about you
-or your notes, made with the system's `curl` (or `wget` on Linux), so it follows the
-system's proxy settings. A failed check is only written to the log.
+Tick **Start with computer** in Settings to have Tack start in the tray when you sign in. On
+Windows this adds a `Tack` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
+on Linux it writes `~/.config/autostart/tack.desktop`. If Tack has moved since, it points the
+entry at its new place when it starts. While the copy the entry names still exists, other
+copies (a portable one, say) leave the entry alone and show the setting as off. Running
+`tack --hidden` yourself starts with every window hidden, unless there is no tray to bring
+them back from.
+
+Tick **Check for updates** in Settings (off until you turn it on) to have Tack ask GitHub for
+the latest release when it starts and once a day after. When there is a newer one, the list
+window shows it with a **Download** link to its release page; Tack never downloads or
+installs anything itself. The request is an ordinary HTTPS `GET` of a public page that
+carries nothing about you or your notes, made with the system's `curl` (or `wget` on Linux),
+so it follows the system's proxy settings. A failed check is only written to the log.
 
 ### Formatting
 

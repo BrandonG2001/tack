@@ -162,6 +162,22 @@ fn data_file_in(
     Ok(dir.join(FILE_NAME))
 }
 
+/// Whether `data_path` is a portable notes file, kept in [`PORTABLE_DIR`] next to the program.
+///
+/// # Arguments
+///
+/// * `data_path` - The notes file in use, from [`data_file_path`]
+#[must_use]
+pub fn is_portable(data_path: &Path) -> bool {
+    let exe = std::env::current_exe().ok();
+    is_portable_in(data_path, exe.as_deref().and_then(Path::parent))
+}
+
+/// [`is_portable`] for the program folder `exe_dir`, so tests can use temporary folders.
+fn is_portable_in(data_path: &Path, exe_dir: Option<&Path>) -> bool {
+    exe_dir.is_some_and(|dir| data_path.parent() == Some(&dir.join(PORTABLE_DIR)))
+}
+
 /// Make sure no other copy of the app uses the same notes file.
 ///
 /// Two copies would each autosave their own view of the notes, and the last one to write would
@@ -473,6 +489,16 @@ mod tests {
         let data_dir = root.path().join("data");
         let path = data_file_in(Some(&exe_dir), Some(data_dir.clone())).expect("path");
         assert_eq!(path, data_dir.join(APP_DIR).join(FILE_NAME));
+    }
+
+    #[test]
+    fn portable_notes_are_recognized() {
+        let exe_dir = Path::new("/apps/tack");
+        let portable = exe_dir.join(PORTABLE_DIR).join(FILE_NAME);
+        assert!(is_portable_in(&portable, Some(exe_dir)));
+        assert!(!is_portable_in(&portable, None));
+        let installed = Path::new("/home/a/.local/share/tack").join(FILE_NAME);
+        assert!(!is_portable_in(&installed, Some(exe_dir)));
     }
 
     #[test]
