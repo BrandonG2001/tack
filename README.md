@@ -100,16 +100,33 @@ tack/
 ## Development
 
 ```sh
-cargo test
+cargo test                                  # unit, GUI (egui_kittest) and doc tests
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
+cargo bench                                 # criterion benchmarks
 ```
+
+CI runs the same checks on Windows x64, Linux x64 and Linux ARM64 for every push.
+
+### Benchmarks
+
+`cargo bench` times the work done per keystroke and per autosave on notes of 1 KB, 100 KB and
+1 MB. Typical results on a desktop PC (Windows x64):
+
+| Benchmark                     | 1 KB    | 100 KB  | 1 MB    |
+|-------------------------------|---------|---------|---------|
+| Style the note (`layout_job`) | 4.6 us  | 1.3 ms  | 13 ms   |
+| Normalize lists               | 0.7 us  | 58 us   | 0.6 ms  |
+| Bold the whole note           | 1.8 us  | 0.13 ms | 2.2 ms  |
+| Save to disk (with flush)     | 1.0 ms  | 1.1 ms  | 3.6 ms  |
 
 ### Project layout
 
 | File              | Purpose                                                       |
 |-------------------|---------------------------------------------------------------|
 | `src/main.rs`     | Entry point: lock, load notes, start the GUI, startup errors  |
+| `src/lib.rs`      | Library root listing the modules below                        |
+| `benches/core.rs` | Criterion benchmarks                                          |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |

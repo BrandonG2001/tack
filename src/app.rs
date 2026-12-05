@@ -307,7 +307,11 @@ impl AppState {
                             for option in AppTheme::ALL {
                                 ui.selectable_value(&mut theme, option, option.label());
                             }
-                        });
+                        })
+                        .response
+                        // No visible label sits next to the picker, so name it for screen
+                        // readers.
+                        .accessible_name("Theme");
                     gather
                 },
             );
@@ -692,6 +696,166 @@ mod tests {
         let icon = app_icon();
         assert!(icon.width > 0 && icon.height > 0);
         assert!(Arc::ptr_eq(&icon, &app_icon()));
+    }
+
+    /// GUI tests: drive the real widgets through `egui_kittest`, which finds widgets by their
+    /// accessibility labels and simulates clicks and key presses without opening a window.
+    mod gui {
+        use egui::{Event, MouseWheelSource, MouseWheelUnit, Role, TouchPhase};
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable as _;
+        use tempfile::TempDir;
+
+        use super::*;
+
+        /// State saving into a throwaway folder, so autosave never touches real notes.
+        ///
+        /// The `TempDir` deletes the folder when dropped, so tests keep it alive alongside.
+        fn temp_state(count: usize) -> (AppState, TempDir) {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let mut state = state_with_notes(count);
+            state.data_path = dir.path().join("notes.json");
+            (state, dir)
+        }
+
+        /// A harness running one frame of the manager window per step.
+        fn manager(state: AppState) -> Harness<'static, AppState> {
+            Harness::new_ui_state(
+                |ui, state: &mut AppState| {
+                    state.handle_global_input(ui.ctx());
+                    state.manager_ui(ui);
+                },
+                state,
+            )
+        }
+
+        /// A harness running one frame of the window of the first note per step.
+        fn note_window(state: AppState) -> Harness<'static, AppState> {
+            let id = first_id(&state);
+            Harness::new_ui_state(move |ui, state: &mut AppState| state.note_ui(ui, id), state)
+        }
+
+        fn first_note<'a>(harness: &'a Harness<'_, AppState>) -> &'a Note {
+            &harness.state().store.notes[0]
+        }
+
+        #[test]
+        fn new_note_button_creates_a_note() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+            harness.get_by_label("+ New note").click();
+            harness.run();
+            assert_eq!(harness.state().store.notes.len(), 1);
+        }
+
+        #[test]
+        fn ctrl_n_creates_a_note() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+            harness.key_press_modifiers(Modifiers::COMMAND, Key::N);
+            harness.run();
+            assert_eq!(harness.state().store.notes.len(), 1);
+        }
+
+        #[test]
+        fn delete_needs_a_second_click_to_confirm() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = manager(state);
+            harness.get_by_label("Delete").click();
+            harness.run();
+            assert_eq!(harness.state().store.notes.len(), 1);
+            harness.get_by_label("Confirm").click();
+            harness.run();
+            assert!(harness.state().store.notes.is_empty());
+        }
+
+        #[test]
+        fn clicking_a_closed_note_reopens_it() {
+            let (mut state, _dir) = temp_state(1);
+            state.store.notes[0].open = false;
+            let mut harness = manager(state);
+            harness.get_by_label("Untitled note").click();
+            harness.run();
+            assert!(first_note(&harness).open);
+        }
+
+        #[test]
+        fn theme_picker_switches_theme() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+            harness.get_by_label("Theme").click();
+            harness.run();
+            harness.get_by_label("Light").click();
+            harness.run();
+            assert_eq!(harness.state().store.theme, AppTheme::Light);
+            assert_eq!(harness.ctx.theme(), egui::Theme::Light);
+        }
+
+        #[test]
+        fn ctrl_scroll_zooms_and_is_saved() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+            harness.event(Event::MouseWheel {
+                unit: MouseWheelUnit::Line,
+                delta: egui::vec2(0.0, 1.0),
+                phase: TouchPhase::Move,
+                source: MouseWheelSource::Unknown,
+                modifiers: Modifiers::COMMAND,
+            });
+            harness.run();
+            let zoom = harness.state().store.zoom;
+            assert!(zoom > 1.0, "zoom was {zoom}");
+            assert!(harness.state().dirty_since.is_some());
+        }
+
+        #[test]
+        fn zoom_is_clamped_to_range() {
+            let (state, _dir) = temp_state(0);
+            let mut harness = manager(state);
+            harness.event(Event::Zoom(100.0));
+            harness.run();
+            assert!((harness.state().store.zoom - ZOOM_RANGE.end()).abs() < f32::EPSILON);
+        }
+
+        #[test]
+        fn toolbar_bold_inserts_markers() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = note_window(state);
+            harness.get_by_label("B").click();
+            harness.run();
+            assert_eq!(first_note(&harness).text, "****");
+        }
+
+        #[test]
+        fn toolbar_pin_keeps_note_on_top() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = note_window(state);
+            harness.get_by_label("Pin").click();
+            harness.run();
+            assert!(first_note(&harness).always_on_top);
+        }
+
+        #[test]
+        fn toolbar_color_menu_recolors_note() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = note_window(state);
+            harness.get_by_label("Color").click();
+            harness.run();
+            harness.get_by_label("Green").click();
+            harness.run();
+            assert_eq!(first_note(&harness).color, NoteColor::Green);
+        }
+
+        #[test]
+        fn typing_edits_the_note() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = note_window(state);
+            let editor = harness.get_by_role(Role::MultilineTextInput);
+            editor.focus();
+            editor.type_text("milk");
+            harness.run();
+            assert_eq!(first_note(&harness).text, "milk");
+        }
     }
 
     #[test]

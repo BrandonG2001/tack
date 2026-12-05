@@ -7,7 +7,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::markup::{
-    BULLET_MARKER, INDENT, InlineStyle, ListKind, line_prefix_len, parse_list_prefix,
+    BULLET_MARKER, INDENT, InlineStyle, ListKind, ListPrefix, line_prefix_len, parse_list_prefix,
 };
 
 /// A text selection as byte offsets with `start <= end`. Empty when it is a plain caret.
@@ -103,11 +103,56 @@ const fn shift_position(position: usize, edit: &Range<usize>, inserted: usize) -
     }
 }
 
-/// Replace `range` in `text` with `replacement`, keeping `selection` anchored to the same text.
-fn replace(text: &mut String, range: Range<usize>, replacement: &str, selection: &mut Selection) {
-    selection.start = shift_position(selection.start, &range, replacement.len());
-    selection.end = shift_position(selection.end, &range, replacement.len());
-    text.replace_range(range, replacement);
+/// One text replacement: the byte range to replace and the text to put there.
+///
+/// `Cow<'static, str>` holds either a borrowed constant marker (no allocation) or an owned
+/// string such as a list number.
+type Edit = (Range<usize>, Cow<'static, str>);
+
+/// Apply `edits` to `text` in one pass.
+///
+/// Editing a `String` in place moves every byte after the edit, so applying many edits one at a
+/// time costs O(edits x length). Building the result once keeps it O(length).
+///
+/// # Arguments
+///
+/// * `text` - Text to modify in place
+/// * `edits` - Non-overlapping edits sorted by position, with ranges in the original `text`
+fn apply_edits(text: &mut String, edits: &[Edit]) {
+    if edits.is_empty() {
+        return;
+    }
+    let inserted: usize = edits.iter().map(|(_, replacement)| replacement.len()).sum();
+    let removed: usize = edits.iter().map(|(range, _)| range.len()).sum();
+    let mut output = String::with_capacity(text.len() + inserted - removed);
+    let mut copied = 0;
+    for (range, replacement) in edits {
+        output.push_str(&text[copied..range.start]);
+        output.push_str(replacement);
+        copied = range.end;
+    }
+    output.push_str(&text[copied..]);
+    *text = output;
+}
+
+/// Where `selection` ends up after [`apply_edits`] with the same `edits`.
+///
+/// Positions are shifted last edit first, so each edit's range is still in the coordinates
+/// the positions are in when it is applied.
+fn shift_selection(selection: Selection, edits: &[Edit]) -> Selection {
+    edits
+        .iter()
+        .rev()
+        .fold(selection, |selection, (range, replacement)| Selection {
+            start: shift_position(selection.start, range, replacement.len()),
+            end: shift_position(selection.end, range, replacement.len()),
+        })
+}
+
+/// Apply `edits` to `text` and return `selection` moved to stay on the same text.
+fn edit(text: &mut String, edits: &[Edit], selection: Selection) -> Selection {
+    apply_edits(text, edits);
+    shift_selection(selection, edits)
 }
 
 /// Whether marker runs of `before` and `after` bytes on each side imply `style` is applied.
@@ -237,16 +282,24 @@ pub fn toggle_inline(text: &mut String, selection: Selection, style: InlineStyle
         )
     });
 
-    // Edit from the back so earlier offsets stay valid.
-    for segment in segments.iter().rev() {
-        if remove {
-            text.replace_range(segment.end..segment.end + len, "");
-            text.replace_range(segment.start - len..segment.start, "");
-        } else {
-            text.insert_str(segment.end, marker);
-            text.insert_str(segment.start, marker);
-        }
-    }
+    // Each segment gets a marker on both sides (or loses the ones it has), in text order.
+    let edits: Vec<Edit> = segments
+        .iter()
+        .flat_map(|segment| {
+            if remove {
+                [
+                    (segment.start - len..segment.start, Cow::Borrowed("")),
+                    (segment.end..segment.end + len, Cow::Borrowed("")),
+                ]
+            } else {
+                [
+                    (segment.start..segment.start, Cow::Borrowed(marker)),
+                    (segment.end..segment.end, Cow::Borrowed(marker)),
+                ]
+            }
+        })
+        .collect();
+    apply_edits(text, &edits);
     let preceding = 2 * len * (segments.len() - 1);
     if remove {
         Selection::new(first.start - len, last.end - len - preceding)
@@ -296,27 +349,27 @@ pub fn toggle_list(text: &mut String, selection: Selection, style: ListStyle) ->
         }
     };
 
-    let mut selection = selection;
-    for line in targets.iter().rev() {
-        let line_text = &text[line.clone()];
-        let (indent, marker_len) = parse_list_prefix(line_text).map_or_else(
-            || {
-                (
-                    line_text.len() - line_text.trim_start_matches([' ', '\t']).len(),
-                    0,
-                )
-            },
-            |prefix| (prefix.indent, prefix.marker_len),
-        );
-        let marker_start = line.start + indent;
-        replace(
-            text,
-            marker_start..marker_start + marker_len,
-            replacement,
-            &mut selection,
-        );
-    }
-    selection
+    let edits: Vec<Edit> = targets
+        .iter()
+        .map(|line| {
+            let line_text = &text[line.clone()];
+            let (indent, marker_len) = parse_list_prefix(line_text).map_or_else(
+                || {
+                    (
+                        line_text.len() - line_text.trim_start_matches([' ', '\t']).len(),
+                        0,
+                    )
+                },
+                |prefix| (prefix.indent, prefix.marker_len),
+            );
+            let marker_start = line.start + indent;
+            (
+                marker_start..marker_start + marker_len,
+                Cow::Borrowed(replacement),
+            )
+        })
+        .collect();
+    edit(text, &edits, selection)
 }
 
 /// Handle Enter inside a list item: continue the list, or end it on an empty item.
@@ -373,42 +426,37 @@ pub fn continue_list(text: &mut String, selection: Selection) -> Option<Selectio
 /// The adjusted selection, or `None` when no touched line is a list item (the caller should
 /// then let Tab behave normally).
 pub fn indent_lines(text: &mut String, selection: Selection, outdent: bool) -> Option<Selection> {
-    let lines = touched_lines(text, selection);
-    if !lines
-        .iter()
-        .any(|line| parse_list_prefix(&text[line.clone()]).is_some())
-    {
+    let items: Vec<(Range<usize>, ListPrefix)> = touched_lines(text, selection)
+        .into_iter()
+        .filter_map(|line| Some((line.clone(), parse_list_prefix(&text[line])?)))
+        .collect();
+    if items.is_empty() {
         return None;
     }
-    let mut selection = selection;
-    for line in lines.iter().rev() {
-        let Some(prefix) = parse_list_prefix(&text[line.clone()]) else {
-            continue;
-        };
+    let mut edits: Vec<Edit> = Vec::with_capacity(2 * items.len());
+    for (line, prefix) in items {
         let removable = if text[line.clone()].starts_with('\t') {
             1
         } else {
             prefix.indent.min(INDENT.len())
         };
-        if outdent && removable == 0 {
+        // In text order: the indentation first, then the number after it.
+        if !outdent {
+            edits.push((line.start..line.start, Cow::Borrowed(INDENT)));
+        } else if removable > 0 {
+            edits.push((line.start..line.start + removable, Cow::Borrowed("")));
+        } else {
             continue;
         }
         if let ListKind::Numbered(_) = prefix.kind {
             let number_start = line.start + prefix.indent;
-            replace(
-                text,
+            edits.push((
                 number_start..number_start + prefix.marker_len - 2,
-                "1",
-                &mut selection,
-            );
-        }
-        if outdent {
-            replace(text, line.start..line.start + removable, "", &mut selection);
-        } else {
-            replace(text, line.start..line.start, INDENT, &mut selection);
+                Cow::Borrowed("1"),
+            ));
         }
     }
-    Some(selection)
+    Some(edit(text, &edits, selection))
 }
 
 /// One nesting level tracked while renumbering: its indent and last number (if numbered).
@@ -434,7 +482,7 @@ struct ListLevel {
 ///
 /// The adjusted selection, or `None` when no change was needed.
 pub fn normalize_lists(text: &mut String, selection: Selection) -> Option<Selection> {
-    let mut edits: Vec<(Range<usize>, Cow<'static, str>)> = Vec::new();
+    let mut edits: Vec<Edit> = Vec::new();
     let mut levels: Vec<ListLevel> = Vec::new();
     let mut line_start = 0;
     for line in text.split('\n') {
@@ -483,14 +531,7 @@ pub fn normalize_lists(text: &mut String, selection: Selection) -> Option<Select
         line_start += line.len() + 1;
     }
 
-    if edits.is_empty() {
-        return None;
-    }
-    let mut selection = selection;
-    for (range, replacement) in edits.into_iter().rev() {
-        replace(text, range, &replacement, &mut selection);
-    }
-    Some(selection)
+    (!edits.is_empty()).then(|| edit(text, &edits, selection))
 }
 
 #[cfg(test)]
@@ -515,6 +556,45 @@ mod tests {
         assert_eq!(shift_position(6, &(3..5), 1), 5);
         assert_eq!(shift_position(4, &(3..5), 1), 4);
         assert_eq!(shift_position(3, &(3..3), 2), 5);
+    }
+
+    #[test]
+    fn apply_edits_replaces_inserts_and_deletes_in_one_pass() {
+        let mut text = String::from("ab-cd-ef");
+        let edits: Vec<Edit> = vec![
+            (0..0, Cow::Borrowed(">")),
+            (2..3, Cow::Borrowed("+")),
+            (5..6, Cow::Borrowed("")),
+            (8..8, Cow::Owned(String::from("<"))),
+        ];
+        apply_edits(&mut text, &edits);
+        assert_eq!(text, ">ab+cdef<");
+    }
+
+    #[test]
+    fn apply_edits_without_edits_keeps_text() {
+        let mut text = String::from("same");
+        apply_edits(&mut text, &[]);
+        assert_eq!(text, "same");
+    }
+
+    #[test]
+    fn shift_selection_follows_the_text() {
+        // "ab-cd" with "--" inserted at 0 and the "-" at 2 removed: "--abcd".
+        let edits: Vec<Edit> = vec![(0..0, Cow::Borrowed("--")), (2..3, Cow::Borrowed(""))];
+        // The selection "cd" (3..5) moves to 4..6 in the result.
+        assert_eq!(
+            shift_selection(Selection::new(3, 5), &edits),
+            Selection::new(4, 6)
+        );
+    }
+
+    #[test]
+    fn bold_wraps_every_line_of_a_large_note() {
+        let mut text = "line\n".repeat(10_000);
+        let end = text.len();
+        toggle_inline(&mut text, Selection::new(0, end), InlineStyle::Bold);
+        assert_eq!(text, "**line**\n".repeat(10_000));
     }
 
     #[test]

@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- Continuous integration on Windows x64, Linux x64 and Linux ARM64: formatting, clippy, tests,
+  doctests and rustdoc, all with warnings denied.
+- GUI tests with `egui_kittest` for the manager window (new note, Ctrl+N, delete confirmation,
+  reopening, theme picker, Ctrl+scroll zoom) and the note window (toolbar, pin, color, typing).
+- `criterion` benchmarks (`cargo bench`) for layout, list normalization, formatting toggles and
+  saving, on 1 KB, 100 KB and 1 MB notes.
+- Screen-reader names for the theme picker and the note editor.
+
+### Changed
+
+- The code is now a library plus a thin executable, so benchmarks and doc examples can use it.
+
+### Fixed
+
+- Formatting and list commands on large selections took time quadratic in the note size (641 ms
+  to bold a 1 MB note). Edits are now applied in one pass: 2.2 ms for the same note.
+
 ## [0.1.1] - 2026-11-25
 
 ### Changed

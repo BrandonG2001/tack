@@ -237,11 +237,15 @@ pub fn show(
         })
         .inner;
 
+    // The editor has no visible label, so name it for screen readers. `accessible_name` takes
+    // the response by value and hands it back, which moves it out of `output`; the other fields
+    // of `output` stay usable on their own.
+    let response = output.response.response.accessible_name("Note text");
     let Some(range) = output.cursor_range else {
         return changed;
     };
     let mut selection = to_selection(text, range);
-    if output.response.changed() {
+    if response.changed() {
         changed = true;
         if let Some(normalized) = editing::normalize_lists(text, selection) {
             let mut state = output.state;
@@ -251,7 +255,7 @@ pub fn show(
     }
     // The galley was laid out with last frame's cursor line; repaint once if it moved so the
     // markers on the new line are revealed immediately.
-    let now_focused = output.response.has_focus();
+    let now_focused = response.has_focus();
     let new_reveal = now_focused.then(|| editing::touched_line_span(text, selection));
     if new_reveal != reveal {
         ui.ctx().request_repaint();
