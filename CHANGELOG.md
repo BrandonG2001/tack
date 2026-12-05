@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Start with computer** checkbox in the list window: Tack starts hidden in the tray when
+  you sign in (Windows `Run` registry key, Linux XDG autostart). An existing entry is updated
+  if the app has moved. `tack --hidden` starts with every window hidden when there is a tray.
+
 ### Changed
 
 - Closing the list window now hides every window and keeps Tack running in the tray. Quit

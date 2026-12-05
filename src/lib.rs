@@ -4,6 +4,7 @@
 //! library lets benchmarks in `benches/` and doc-tests call it directly.
 
 pub mod app;
+pub mod autostart;
 pub mod editing;
 pub mod editor;
 pub mod export;

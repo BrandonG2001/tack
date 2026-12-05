@@ -9,6 +9,7 @@ use anyhow::{Context as _, anyhow};
 use eframe::egui::{self, ViewportBuilder};
 // The binary is its own crate, so it reaches the library by the package name `tack`.
 use tack::app::{APP_ID, APP_NAME, TackApp, app_icon};
+use tack::autostart::HIDDEN_ARG;
 use tack::note::NoteStore;
 use tack::storage::{self, StorageError};
 
@@ -59,6 +60,8 @@ fn run() -> anyhow::Result<()> {
     // variable lint. A bare `_` would drop (and unlock) it immediately.
     let _instance = storage::lock_single_instance(&data_path)?;
     let (store, status) = load_notes(&data_path)?;
+    // Set by the "start with the computer" entry, so Tack starts in the tray.
+    let start_hidden = std::env::args_os().skip(1).any(|arg| arg == HIDDEN_ARG);
 
     let viewport = ViewportBuilder::default()
         .with_inner_size([300.0, 380.0])
@@ -66,7 +69,15 @@ fn run() -> anyhow::Result<()> {
     eframe::run_native(
         APP_NAME,
         native_options(viewport),
-        Box::new(move |cc| Ok(Box::new(TackApp::new(cc, store, data_path, status)?))),
+        Box::new(move |cc| {
+            Ok(Box::new(TackApp::new(
+                cc,
+                store,
+                data_path,
+                status,
+                start_hidden,
+            )?))
+        }),
     )
     // eframe's error type is not `Send + Sync`, so convert it to text for `anyhow`.
     .map_err(|error| anyhow!("failed to start the GUI: {error}"))

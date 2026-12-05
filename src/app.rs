@@ -17,6 +17,7 @@ use eframe::egui::{
     ViewportId, WindowLevel,
 };
 
+use crate::autostart::{self, Autostart};
 use crate::editor::{self, COMMANDS, EditCommand};
 use crate::export;
 use crate::markup::MarkupTheme;
@@ -110,6 +111,12 @@ struct AppState {
     search: String,
     /// Set by the tray's Quit, so closing the list window exits instead of hiding it.
     quitting: bool,
+    /// The user's startup entry, if this system has a place for one.
+    autostart: Option<Autostart>,
+    /// Whether the startup entry exists, read once at startup instead of every frame.
+    starts_with_computer: bool,
+    /// Whether the windows were hidden from the tray (or at startup).
+    windows_hidden: bool,
 }
 
 /// The eframe application.
@@ -117,6 +124,8 @@ pub struct TackApp {
     state: Arc<RwLock<AppState>>,
     /// The system tray icon, if the desktop has a tray.
     tray: Option<Tray>,
+    /// Hide every window on the first frame: started with `--hidden` and a tray exists.
+    hide_on_start: bool,
 }
 
 /// Lock shared state for writing.
@@ -152,6 +161,8 @@ impl TackApp {
     /// * `store` - Notes loaded from disk
     /// * `data_path` - Where notes are saved
     /// * `status` - A startup message to show (e.g. a recovered corrupt file)
+    /// * `start_hidden` - Start with every window hidden in the tray (ignored without a tray,
+    ///   which would leave no way to show them)
     ///
     /// # Errors
     ///
@@ -161,6 +172,7 @@ impl TackApp {
         store: NoteStore,
         data_path: PathBuf,
         status: Option<String>,
+        start_hidden: bool,
     ) -> std::io::Result<Self> {
         let ctx = &cc.egui_ctx;
         let bold_family = theme::install_fonts(ctx);
@@ -183,12 +195,27 @@ impl TackApp {
             Ok(tray) => (Some(tray), None),
             Err(error) => (None, Some(Status::Info(format!("No tray icon: {error}")))),
         };
+        // Point an existing startup entry at this copy of the app, which may have moved.
+        let autostart = Autostart::for_current_user().ok();
+        let refreshed = autostart
+            .as_ref()
+            .map(|autostart| autostart::current_exe().and_then(|exe| autostart.refresh(&exe)));
+        let (starts_with_computer, autostart_status) = match refreshed {
+            Some(Ok(enabled)) => (enabled, None),
+            // Shown as off: turning it on rewrites the entry, which repairs it.
+            Some(Err(error)) => (false, Some(Status::Error(error.to_string()))),
+            None => (false, None),
+        };
         Ok(Self {
+            hide_on_start: start_hidden && tray.is_some(),
             state: Arc::new(RwLock::new(AppState {
                 store,
                 saver,
                 dirty_since: None,
-                status: status.map(Status::Error).or(tray_status),
+                status: status
+                    .map(Status::Error)
+                    .or(autostart_status)
+                    .or(tray_status),
                 export_parent,
                 bold_family,
                 markup,
@@ -196,6 +223,9 @@ impl TackApp {
                 pending_delete: None,
                 search: String::new(),
                 quitting: false,
+                autostart,
+                starts_with_computer,
+                windows_hidden: false,
             })),
             tray,
         })
@@ -212,12 +242,17 @@ impl eframe::App for TackApp {
         };
         // In `logic`, `ctx.input` is the list window's (the root viewport's) input.
         let close_requested = ctx.input(|input| input.viewport().close_requested());
+        // `take` reads the flag and resets it to `false`, so this happens on the first frame only.
+        let hide = std::mem::take(&mut self.hide_on_start);
         // `peekable` lets us skip locking the state on the many frames with nothing to do.
         let mut actions = tray.actions().peekable();
-        if !close_requested && actions.peek().is_none() {
+        if !close_requested && !hide && actions.peek().is_none() {
             return;
         }
         let mut state = lock(&self.state);
+        if hide {
+            state.set_windows_visible(ctx, false);
+        }
         // Actions first: a Quit queued in the same frame must let the close through.
         for action in actions {
             state.apply_tray_action(ctx, action);
@@ -348,7 +383,10 @@ impl AppState {
     /// Builders for every open note window.
     fn open_windows(&mut self) -> Vec<(NoteId, ViewportBuilder)> {
         let Self {
-            store, spawn_rects, ..
+            store,
+            spawn_rects,
+            windows_hidden,
+            ..
         } = self;
         spawn_rects.retain(|id, _| store.get(*id).is_some_and(|note| note.open));
         store
@@ -357,7 +395,12 @@ impl AppState {
             .filter(|note| note.open)
             .map(|note| {
                 let spawn = *spawn_rects.entry(note.id).or_insert(note.rect);
-                (note.id, note_builder(note, spawn))
+                // A window opened while the others are hidden (e.g. at a hidden start) starts
+                // hidden too: a hide command sent before the window exists would be lost.
+                (
+                    note.id,
+                    note_builder(note, spawn).with_visible(!*windows_hidden),
+                )
             })
             .collect()
     }
@@ -367,8 +410,14 @@ impl AppState {
         let ctx = ui.ctx().clone();
         // The footer is laid out first so the note list cannot push it out of the window.
         let has_notes = !self.store.notes.is_empty();
+        let has_autostart = self.autostart.is_some();
+        let mut starts_with_computer = self.starts_with_computer;
         let (_, export) = egui::Panel::bottom("manager_footer")
             .show(ui, |ui| {
+                if has_autostart {
+                    ui.checkbox(&mut starts_with_computer, "Start with computer")
+                        .on_hover_text("Start Tack in the tray when you sign in");
+                }
                 egui::Sides::new().show(
                     ui,
                     |ui| ui.weak("Ctrl+scroll to zoom"),
@@ -382,6 +431,9 @@ impl AppState {
             .inner;
         if export {
             self.export_notes();
+        }
+        if starts_with_computer != self.starts_with_computer {
+            self.set_starts_with_computer(starts_with_computer);
         }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut theme = self.store.theme;
@@ -479,6 +531,21 @@ impl AppState {
         );
     }
 
+    /// Turn starting with the computer on or off, showing an error if that fails.
+    fn set_starts_with_computer(&mut self, enabled: bool) {
+        let Some(autostart) = &self.autostart else {
+            return;
+        };
+        match autostart::current_exe().and_then(|exe| autostart.set_enabled(enabled, &exe)) {
+            Ok(()) => self.starts_with_computer = enabled,
+            Err(error) => {
+                self.status = Some(Status::Error(format!(
+                    "Could not change the startup setting: {error}"
+                )));
+            }
+        }
+    }
+
     /// Carry out an action chosen in the tray menu.
     fn apply_tray_action(&mut self, ctx: &Context, action: TrayAction) {
         match action {
@@ -501,7 +568,7 @@ impl AppState {
 
     /// Answer a request to close the list window while a tray icon exists: hide every window
     /// and keep running in the tray, unless the close came from the tray's Quit.
-    fn close_to_tray(&self, ctx: &Context) {
+    fn close_to_tray(&mut self, ctx: &Context) {
         if self.quitting {
             return;
         }
@@ -510,7 +577,8 @@ impl AppState {
     }
 
     /// Show (and bring to the front) or hide the list window and every open note window.
-    fn set_windows_visible(&self, ctx: &Context, visible: bool) {
+    fn set_windows_visible(&mut self, ctx: &Context, visible: bool) {
+        self.windows_hidden = !visible;
         let notes = self.spawn_rects.keys().map(|&id| note_viewport_id(id));
         for viewport in std::iter::once(ViewportId::ROOT).chain(notes) {
             ctx.send_viewport_cmd_to(viewport, ViewportCommand::Visible(visible));
@@ -780,6 +848,9 @@ mod tests {
             pending_delete: None,
             search: String::new(),
             quitting: false,
+            autostart: None,
+            starts_with_computer: false,
+            windows_hidden: false,
         }
     }
 
@@ -894,6 +965,19 @@ mod tests {
     }
 
     #[test]
+    fn notes_opened_while_hidden_start_hidden() {
+        let mut state = state_with_notes(1);
+        let visible = |state: &mut AppState| state.open_windows()[0].1.visible;
+        assert_eq!(visible(&mut state), Some(true));
+
+        let ctx = Context::default();
+        state.set_windows_visible(&ctx, false);
+        assert_eq!(visible(&mut state), Some(false));
+        state.set_windows_visible(&ctx, true);
+        assert_eq!(visible(&mut state), Some(true));
+    }
+
+    #[test]
     fn tray_new_note_creates_a_note_and_saves_it() {
         let mut state = state_with_notes(0);
         state.apply_tray_action(&Context::default(), TrayAction::NewNote);
@@ -941,7 +1025,7 @@ mod tests {
     }
 
     /// The commands `close_to_tray` sends to each window.
-    fn close_commands(state: &AppState) -> HashMap<ViewportId, Vec<ViewportCommand>> {
+    fn close_commands(state: &mut AppState) -> HashMap<ViewportId, Vec<ViewportCommand>> {
         let output = Context::default().run_logic(&egui::RawInput::default(), |ctx| {
             state.close_to_tray(ctx);
         });
@@ -954,7 +1038,7 @@ mod tests {
         state.open_windows();
         let note = note_viewport_id(first_id(&state));
 
-        let commands = close_commands(&state);
+        let commands = close_commands(&mut state);
         assert_eq!(
             commands[&ViewportId::ROOT],
             [
@@ -969,7 +1053,7 @@ mod tests {
     fn closing_after_tray_quit_exits() {
         let mut state = state_with_notes(0);
         state.quitting = true;
-        assert!(close_commands(&state).is_empty());
+        assert!(close_commands(&mut state).is_empty());
     }
 
     #[test]
@@ -1025,6 +1109,30 @@ mod tests {
 
         fn first_note<'a>(harness: &'a Harness<'_, AppState>) -> &'a Note {
             &harness.state().store.notes[0]
+        }
+
+        #[test]
+        fn start_with_computer_checkbox_writes_the_startup_entry() {
+            let (mut state, _dir) = temp_state(0);
+            let (autostart, _guard) = Autostart::for_tests("checkbox");
+            state.autostart = Some(autostart);
+            let mut harness = manager(state);
+
+            harness.get_by_label("Start with computer").click();
+            harness.run();
+
+            let state = harness.state();
+            assert!(state.starts_with_computer);
+            let exe = autostart::current_exe().expect("exe");
+            let autostart = state.autostart.as_ref().expect("set above");
+            assert!(autostart.refresh(&exe).expect("read entry"));
+        }
+
+        #[test]
+        fn start_with_computer_is_hidden_without_a_startup_entry() {
+            let (state, _dir) = temp_state(0);
+            let harness = manager(state);
+            assert!(harness.query_by_label("Start with computer").is_none());
         }
 
         #[test]

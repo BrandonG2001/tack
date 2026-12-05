@@ -17,6 +17,7 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 - **Autosave**: changes are written to disk atomically about half a second after you type, on a
   background thread so a slow disk never interrupts typing.
 - **Tray icon**: create a note, show or hide every window, or quit from the system tray.
+- **Start with the computer** (optional): Tack starts hidden in the tray when you sign in.
 - **Themes**: Dark (default), Light, Dark blue, and Gray.
 - **Zoom**: Ctrl+scroll wheel (or Ctrl+Plus / Ctrl+Minus) in any window.
 - **Portable mode**: keep the notes next to the executable (see below).
@@ -41,6 +42,12 @@ they were.
 On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and most panels
 provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
 quits, as before.
+
+Tick **Start with computer** at the bottom of the list window to have Tack start in the tray
+when you sign in. On Windows this adds a `Tack` value under
+`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`; on Linux it writes
+`~/.config/autostart/tack.desktop`. Running `tack --hidden` yourself does the same: it starts
+with every window hidden, unless there is no tray to bring them back from.
 
 ### Formatting
 
@@ -158,6 +165,7 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `benches/core.rs` | Criterion benchmarks                                          |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
+| `src/autostart.rs`| Start with the computer (registry on Windows, XDG on Linux)   |
 | `src/editor.rs`   | Editor widget: toolbar commands, shortcuts, live styling      |
 | `src/editing.rs`  | Text operations: format toggles, lists, renumbering           |
 | `src/export.rs`   | Markdown export                                               |
