@@ -71,6 +71,12 @@ On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and
 provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
 quits, as before.
 
+The list window works from the keyboard alone: Tab moves between the controls, Down in the
+search box goes to the first note, Up and Down move between notes, Enter opens the focused
+note and Delete moves it to the trash (focus moves on to the next note). Escape leaves Trash
+or Settings. Every control has a name for screen readers, which the tests check in every
+view.
+
 **Settings** at the bottom of the list window shows the version, the notes folder (with an
 **Open** button, and whether portable mode is on), the two settings below and every keyboard
 shortcut. Click it again to go back to the notes.

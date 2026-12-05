@@ -35,6 +35,10 @@ All notable changes to this project are documented here. The format is based on
   the notes folder with an **Open** button and whether portable mode is on, where the log is,
   **Start with computer**, **Check for updates**, and every keyboard shortcut. The two
   checkboxes and the zoom hint moved there from the bottom of the list window.
+- **Keyboard use of the list window**: Down from the search box enters the list, Enter opens
+  the focused note, Delete moves it to the trash and focuses the next one, Escape leaves Trash
+  or Settings, and the list scrolls to the note the keyboard reaches. A test opens every view,
+  drop-down and menu and checks that each control has an accessible name.
 - Two dark note colors for dark themes, **Charcoal** and **Midnight**, with light toolbar text.
   Every note color's toolbar text now meets the WCAG AA contrast level (tested).
 - The notes file format is now version 3 (see `docs/notes-format.md`), for the update setting

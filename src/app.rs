@@ -196,6 +196,8 @@ struct AppState {
     view: ListView,
     /// Whether the notes live in a `tack_data` folder next to the program.
     portable: bool,
+    /// The note whose list row takes the keyboard focus in the next frame, if still listed.
+    focus_note: Option<NoteId>,
     /// The notes file, whose backups the trash view offers to restore.
     data_path: PathBuf,
     /// Daily backups, newest first, read when the trash view opens.
@@ -338,6 +340,7 @@ impl TackApp {
             view: ListView::Notes,
             // Before `data_path` below moves into the struct.
             portable: storage::is_portable(&data_path),
+            focus_note: None,
             data_path,
             backups: Vec::new(),
             selected_backup: 0,
@@ -690,6 +693,13 @@ impl AppState {
         if let Some(picked) = picked_view {
             self.apply_list_action(&ctx, ListAction::Show(picked));
         }
+        // Escape leaves Trash or Settings, unless it is closing a drop-down first.
+        let leave = self.view != ListView::Notes
+            && !egui::Popup::is_any_open(&ctx)
+            && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+        if leave {
+            self.apply_list_action(&ctx, ListAction::Show(ListView::Notes));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut theme = self.store.theme;
             // Both closures borrow `self`, so they only report clicks; the actions run after.
@@ -788,6 +798,7 @@ impl AppState {
             }
         }
         let mut sort = self.store.sort;
+        let mut down_from_search = false;
         if has_notes {
             // Right to left: the sort picker takes its width, the search box the rest. The
             // `horizontal` row limits it to one line; alone it would fill the window height.
@@ -803,12 +814,15 @@ impl AppState {
                         .response
                         .on_hover_text("Order of the list (starred notes come first)")
                         .accessible_name("Sort notes");
-                    ui.add(
-                        TextEdit::singleline(&mut self.search)
-                            .hint_text("Search notes")
-                            .desired_width(ui.available_width()),
-                    )
-                    .accessible_name("Search notes");
+                    let search = ui
+                        .add(
+                            TextEdit::singleline(&mut self.search)
+                                .hint_text("Search notes")
+                                .desired_width(ui.available_width()),
+                        )
+                        .accessible_name("Search notes");
+                    down_from_search =
+                        search.has_focus() && ui.input(|input| input.key_pressed(Key::ArrowDown));
                 });
             });
         } else {
@@ -821,8 +835,28 @@ impl AppState {
             .auto_shrink(false)
             .show(ui, |ui| {
                 let listed = self.store.listed(&query);
-                for entry in &listed {
-                    action = note_row(ui, entry, now).or(action);
+                // Asked for last frame; dropped if that note is no longer listed.
+                let focus_pending = self.focus_note.take();
+                for (index, entry) in listed.iter().enumerate() {
+                    let (row_action, title) = note_row(ui, entry, now);
+                    // Down in the search box goes to the first note.
+                    let focus_here =
+                        (down_from_search && index == 0) || focus_pending == Some(entry.note.id);
+                    if focus_here {
+                        ui.memory_mut(|memory| memory.request_focus(title));
+                    }
+                    let trashed = matches!(row_action, Some(ListAction::Trash(_)));
+                    if trashed && ui.memory(|memory| memory.has_focus(title)) {
+                        // Deleting from the keyboard leaves focus in the list, on the note
+                        // that takes this one's place (the one above it at the end of the
+                        // list). Next frame: widget ids follow the layout, which changes once
+                        // this note is gone and the Undo line appears.
+                        let neighbor = listed
+                            .get(index + 1)
+                            .or_else(|| listed.get(index.checked_sub(1)?));
+                        self.focus_note = neighbor.map(|entry| entry.note.id);
+                    }
+                    action = row_action.or(action);
                 }
                 if listed.is_empty() && has_notes {
                     ui.weak("No matching notes.");
@@ -1407,6 +1441,10 @@ fn shortcuts_grid(ui: &mut Ui, ctx: &Context) {
                 .map(|spec| (spec.description, shortcut(&spec.shortcut))),
         )
         .chain([
+            ("List: next / previous note", String::from("Down / Up")),
+            ("List: open the note", String::from("Enter")),
+            ("List: move the note to the trash", String::from("Delete")),
+            ("Leave Trash or Settings", String::from("Escape")),
             (
                 "Indent / outdent a list item",
                 String::from("Tab / Shift+Tab"),
@@ -1489,37 +1527,57 @@ fn confirm_label(ui: &Ui, text: &str, confirming: Option<Confirm>, action: Confi
 
 /// Draw one row of the notes list.
 ///
+/// With the keyboard: the arrow keys move between rows (egui moves focus to the nearest
+/// widget), Enter or Space opens the focused note, and Delete moves it to the trash.
+///
 /// # Returns
 ///
-/// The action the user triggered on this row, if any.
-fn note_row(ui: &mut Ui, entry: &ListedNote<'_>, now: Timestamp) -> Option<ListAction> {
+/// The action the user triggered on this row, if any, and its title button, the widget that
+/// takes the keyboard focus for the row.
+fn note_row(ui: &mut Ui, entry: &ListedNote<'_>, now: Timestamp) -> (Option<ListAction>, Id) {
     let note = entry.note;
-    let (open, (star, delete)) = egui::Sides::new().shrink_left().truncate().show(
-        ui,
-        |ui| {
-            color_swatch(ui, note.color);
-            let title = ui.add(Button::selectable(note.open, entry.title.as_ref()).truncate());
-            age_tooltip(title, "Edited", note.modified, now).clicked()
-        },
-        |ui| {
-            // Right to left: Delete is drawn first, so it sits at the far right.
-            let delete = ui
-                .small_button("Delete")
-                .on_hover_text("Move to the trash")
-                .clicked();
-            let star = ui
-                .add(Button::selectable(note.starred, "Star").small())
-                .on_hover_text("List this note first")
-                .clicked();
-            (star, delete)
-        },
-    );
-    match (open, star, delete) {
+    let ((open, delete_key, title_id), (star, delete)) =
+        egui::Sides::new().shrink_left().truncate().show(
+            ui,
+            |ui| {
+                color_swatch(ui, note.color);
+                let button = Button::selectable(note.open, entry.title.as_ref()).truncate();
+                let title = ui.add(button);
+                // egui does not scroll to a widget the keyboard focuses; this keeps it in view.
+                // (`gained_focus` misses focus moved by the arrow keys, which egui applies at
+                // the end of a frame.)
+                if title.has_focus() && !ui.clip_rect().contains_rect(title.rect) {
+                    title.scroll_to_me(None);
+                }
+                let delete_key = title.has_focus()
+                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete));
+                let id = title.id;
+                (
+                    age_tooltip(title, "Edited", note.modified, now).clicked(),
+                    delete_key,
+                    id,
+                )
+            },
+            |ui| {
+                // Right to left: Delete is drawn first, so it sits at the far right.
+                let delete = ui
+                    .small_button("Delete")
+                    .on_hover_text("Move to the trash")
+                    .clicked();
+                let star = ui
+                    .add(Button::selectable(note.starred, "Star").small())
+                    .on_hover_text("List this note first")
+                    .clicked();
+                (star, delete)
+            },
+        );
+    let action = match (open, star, delete || delete_key) {
         (_, _, true) => Some(ListAction::Trash(note.id)),
         (_, true, false) => Some(ListAction::ToggleStar(note.id)),
         (true, false, false) => Some(ListAction::Open(note.id)),
         (false, false, false) => None,
-    }
+    };
+    (action, title_id)
 }
 
 /// Draw one row of the trash list.
@@ -1583,6 +1641,7 @@ mod tests {
             undo: None,
             view: ListView::Notes,
             portable: false,
+            focus_note: None,
             data_path: PathBuf::new(),
             backups: Vec::new(),
             selected_backup: 0,
@@ -2236,6 +2295,154 @@ mod tests {
             harness.get_by_label("Untitled note").click();
             harness.run();
             assert!(first_note(&harness).open);
+        }
+
+        /// The labels of the focused widgets (at most one).
+        fn focused(harness: &Harness<'_, AppState>) -> Vec<String> {
+            harness
+                .root()
+                .children_recursive()
+                .filter(|node| node.accesskit_node().is_focused())
+                .filter_map(|node| node.accesskit_node().label())
+                .collect()
+        }
+
+        /// The list window with closed notes titled `titles`, listed by title.
+        fn titled(titles: &[&str]) -> (Harness<'static, AppState>, TempDir) {
+            let (mut state, dir) = temp_state(titles.len());
+            state.store.sort = NoteSort::Title;
+            for (note, title) in state.store.notes.iter_mut().zip(titles) {
+                note.text = (*title).to_owned();
+                note.open = false;
+            }
+            (manager(state), dir)
+        }
+
+        fn trashed(harness: &Harness<'_, AppState>, title: &str) -> bool {
+            let store = &harness.state().store;
+            store
+                .notes
+                .iter()
+                .any(|note| note.text == title && note.trashed.is_some())
+        }
+
+        #[test]
+        fn the_list_works_from_the_keyboard_alone() {
+            let (mut harness, _dir) = titled(&["Alpha", "Beta", "Gamma"]);
+            harness.get_by_label("Search notes").focus();
+            harness.run();
+            harness.key_press(Key::ArrowDown);
+            harness.run();
+            assert_eq!(focused(&harness), ["Alpha"], "Down leaves the search box");
+
+            harness.key_press(Key::ArrowDown);
+            harness.run();
+            assert_eq!(focused(&harness), ["Beta"]);
+
+            harness.key_press(Key::Enter);
+            harness.run();
+            assert!(
+                harness
+                    .state()
+                    .store
+                    .notes
+                    .iter()
+                    .any(|n| n.text == "Beta" && n.open)
+            );
+
+            // Delete moves the note to the trash and focus to the row that takes its place.
+            harness.key_press(Key::Delete);
+            harness.run();
+            assert!(trashed(&harness, "Beta"));
+            assert_eq!(focused(&harness), ["Gamma"]);
+            // At the end of the list, focus goes up instead.
+            harness.key_press(Key::Delete);
+            harness.run();
+            assert!(trashed(&harness, "Gamma"));
+            assert_eq!(focused(&harness), ["Alpha"]);
+        }
+
+        /// The harness also checks after each `run`; checking by hand here makes sure every
+        /// view is drawn with all its controls, drop-downs and menus open included.
+        #[test]
+        fn every_control_in_every_window_has_an_accessible_name() {
+            let (mut state, _dir) = temp_state(3);
+            let ids: Vec<_> = state.store.notes.iter().map(|note| note.id).collect();
+            state.store.notes[0].starred = true;
+            state.store.trash(ids[2], Timestamp::now());
+            state.undo = Some(TrashedNote {
+                id: ids[2],
+                was_open: true,
+            });
+            state.status = Some(Status::Error(String::from("A message")));
+            state.available_update = Some(Release {
+                version: "99.0.0".parse().expect("version"),
+                url: String::from("https://github.com/BrandonG2001/tack/releases/tag/v99.0.0"),
+            });
+            let (autostart, _guard) = Autostart::for_tests("accessibility");
+            state.autostart = Some(autostart);
+            state.backups = vec![Backup {
+                date: String::from("2026-12-01"),
+                path: PathBuf::new(),
+            }];
+            let mut harness = manager(state);
+            for (view, drop_down) in [
+                (ListView::Notes, Some("Sort notes")),
+                (ListView::Notes, Some("Theme")),
+                (ListView::Trash, Some("Backup date")),
+                (ListView::Settings, None),
+            ] {
+                harness.state_mut().view = view;
+                harness.run();
+                harness.check_accessibility();
+                if let Some(drop_down) = drop_down {
+                    harness.get_by_label(drop_down).click();
+                    harness.run();
+                    harness.check_accessibility();
+                    // Escape closes the drop-down only, not the view.
+                    harness.key_press(Key::Escape);
+                    harness.run();
+                    assert_eq!(harness.state().view, view, "{drop_down}");
+                }
+            }
+
+            let (state, _dir) = temp_state(1);
+            let mut note = note_window(state);
+            note.run();
+            note.check_accessibility();
+            note.get_by_label("Color").click();
+            note.run();
+            note.check_accessibility();
+        }
+
+        #[test]
+        fn the_list_scrolls_to_the_note_the_keyboard_reaches() {
+            let titles: Vec<String> = (0..60).map(|n| format!("Note {n:02}")).collect();
+            let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+            let (mut harness, _dir) = titled(&titles);
+            harness.get_by_label("Note 00").focus();
+            harness.run();
+            for _ in 1..titles.len() {
+                harness.key_press(Key::ArrowDown);
+                harness.run();
+            }
+            assert_eq!(focused(&harness), ["Note 59"]);
+            let row = harness.get_by_label("Note 59").rect();
+            let window = harness.ctx.content_rect();
+            assert!(window.contains_rect(row), "{row:?} outside {window:?}");
+        }
+
+        #[test]
+        fn escape_leaves_trash_and_settings() {
+            let (mut harness, _dir) = titled(&["Alpha"]);
+            for view in ["Settings", "Trash (0)"] {
+                harness.get_by_label(view).click();
+                harness.run();
+                assert_ne!(harness.state().view, ListView::Notes, "{view}");
+                harness.key_press(Key::Escape);
+                harness.run();
+                assert_eq!(harness.state().view, ListView::Notes, "{view}");
+            }
         }
 
         #[test]
