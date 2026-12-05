@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- `docs/notes-format.md` specifies the notes file format, which is now frozen for 1.x. A
+  notes file for every format version (0, 1 and 2) is kept in `tests/fixtures` and must load;
+  saving the current one must give back the same file, so the format cannot change by
+  accident.
+
 ## [0.3.0] - 2026-12-04
 
 ### Added

@@ -333,9 +333,10 @@ pub struct ListedNote<'a> {
 
 /// Version of the notes file format written by this build.
 ///
-/// Bump it whenever the format changes in a way older builds cannot read, and convert older
-/// files in [`NoteStore::upgrade_format`]. Version 2 added `modified`, `starred`, `trashed` and
-/// `sort`.
+/// The format is specified in `docs/notes-format.md`. Raise this for any change to the fields,
+/// even an added one (an older build would drop it when saving), convert older files in
+/// [`NoteStore::upgrade_format`], and add a `tests/fixtures/notes_v<N>.json` for the new
+/// version. Version 2 added `modified`, `starred`, `trashed` and `sort`.
 pub const FORMAT_VERSION: u32 = 2;
 
 /// Everything that is persisted to disk.
@@ -384,8 +385,8 @@ impl NoteStore {
     ///
     /// Versions 0 (files from before versioning) and 1 need no conversion: version 1 only
     /// added the version number, and the fields added by version 2 default to "never edited",
-    /// "not in the trash",
-    /// "not starred" and "last edited" order. So only the version number changes.
+    /// "not starred", "not in the trash" and "last edited" order. So only the version number
+    /// changes.
     ///
     /// # Errors
     ///

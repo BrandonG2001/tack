@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "theme": "Gray",
+  "zoom": 1.5,
+  "sort": "Title",
+  "next_id": 4,
+  "notes": [
+    {
+      "id": 0,
+      "text": "# Plan\n1. draft\n2. send\n[ ] review",
+      "color": "Blue",
+      "open": true,
+      "always_on_top": false,
+      "rect": { "x": 120.0, "y": 90.0, "width": 300.0, "height": 260.0 },
+      "modified": 1798761600,
+      "starred": true,
+      "trashed": null
+    },
+    {
+      "id": 1,
+      "text": "Old idea",
+      "color": "Purple",
+      "open": false,
+      "always_on_top": false,
+      "rect": null,
+      "modified": 1798000000,
+      "starred": false,
+      "trashed": 1798700000
+    },
+    {
+      "id": 3,
+      "text": "Not edited since the upgrade to version 2",
+      "color": "Yellow",
+      "open": false,
+      "always_on_top": true,
+      "rect": null,
+      "modified": null,
+      "starred": false,
+      "trashed": null
+    }
+  ]
+}

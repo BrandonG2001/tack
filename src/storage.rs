@@ -284,6 +284,7 @@ pub fn back_up_corrupt(path: &Path) -> Result<PathBuf, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::note::Timestamp;
 
     #[test]
     fn missing_file_loads_empty_store() {
@@ -292,13 +293,70 @@ mod tests {
         assert_eq!(store, NoteStore::default());
     }
 
-    /// A notes file saved by Tack 0.2 (format version 1), kept in the repository so every later
-    /// format must still read it.
-    const NOTES_V1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/notes_v1.json");
+    /// A notes file in format `version`, kept in the repository so every later build must still
+    /// read it (see `docs/notes-format.md`).
+    fn fixture(version: u32) -> PathBuf {
+        // `env!` is read at compile time: the crate's folder, wherever the tests run from.
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/notes_v{version}.json"))
+    }
 
     #[test]
-    fn version_1_files_load_and_are_saved_as_the_current_version() {
-        let store = load(Path::new(NOTES_V1)).expect("version 1 file");
+    fn every_format_version_loads_and_is_saved_as_the_current_one() {
+        // Also fails when `FORMAT_VERSION` is raised without adding a fixture for it.
+        for version in 0..=FORMAT_VERSION {
+            let store = load(&fixture(version))
+                .unwrap_or_else(|error| panic!("version {version} fixture: {error}"));
+            assert!(!store.notes.is_empty(), "version {version}");
+            // `serde_json::Value` is a parsed JSON document, like Python's `json.loads` result.
+            let saved: serde_json::Value = serde_json::from_slice(&to_bytes(&store)).expect("json");
+            assert_eq!(saved["version"], FORMAT_VERSION, "version {version}");
+        }
+    }
+
+    #[test]
+    fn the_current_format_is_saved_exactly_as_its_fixture() {
+        // Renaming, removing or adding a field changes the format: this test then fails until
+        // the format version is raised, the old fixture kept and a new one added.
+        let path = fixture(FORMAT_VERSION);
+        let bytes = fs::read(&path).expect("read fixture");
+        let expected: serde_json::Value = serde_json::from_slice(&bytes).expect("json");
+        let store = load(&path).expect("load");
+        assert_eq!(serde_json::to_value(&store).expect("json"), expected);
+    }
+
+    #[test]
+    fn the_example_in_the_format_document_is_a_current_notes_file() {
+        // `include_str!` embeds the file into the test at compile time.
+        let document = include_str!("../docs/notes-format.md");
+        let example = document
+            // No newlines in the markers: a Windows checkout may use `\r\n`, which JSON allows.
+            .split_once("```json")
+            .and_then(|(_, rest)| rest.split_once("```"))
+            .map(|(json, _)| json)
+            .expect("a json example");
+        let store: NoteStore = serde_json::from_str(example).expect("valid notes file");
+        let reparsed: serde_json::Value = serde_json::from_str(example).expect("json");
+        assert_eq!(serde_json::to_value(&store).expect("json"), reparsed);
+    }
+
+    #[test]
+    fn version_2_fields_are_read() {
+        let store = load(&fixture(2)).expect("version 2 file");
+
+        assert_eq!(store.sort, crate::note::NoteSort::Title);
+        let [planned, trashed, unedited] = &store.notes[..] else {
+            panic!("expected 3 notes, found {}", store.notes.len());
+        };
+        assert!(planned.starred);
+        assert_eq!(planned.modified, Some(Timestamp::from_secs(1_798_761_600)));
+        assert_eq!(trashed.trashed, Some(Timestamp::from_secs(1_798_700_000)));
+        assert!(unedited.modified.is_none() && unedited.always_on_top);
+        assert_eq!(store.trash_len(), 1);
+    }
+
+    #[test]
+    fn version_1_fields_are_read_and_version_2_fields_default() {
+        let store = load(&fixture(1)).expect("version 1 file");
 
         assert_eq!(store.theme, crate::theme::AppTheme::DarkBlue);
         assert_eq!(store.notes.len(), 2);
@@ -312,9 +370,6 @@ mod tests {
                 .all(|note| note.modified.is_none() && !note.starred && note.trashed.is_none())
         );
         assert_eq!(store.sort, crate::note::NoteSort::LastEdited);
-        // `serde_json::Value` is a parsed JSON document, like Python's `json.loads` result.
-        let saved: serde_json::Value = serde_json::from_slice(&to_bytes(&store)).expect("json");
-        assert_eq!(saved["version"], crate::note::FORMAT_VERSION);
     }
 
     #[test]

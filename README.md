@@ -96,7 +96,8 @@ In a list:
 Portable mode turns on automatically when a folder named `tack_data` exists next to the
 executable. Folders from before the rename to Tack (`sticky_notes`, `sticky_notes_data`) are
 moved to the new names automatically on first start. If the notes file is ever corrupt, the
-app moves it to `notes.json.corrupt` and starts fresh instead of overwriting it.
+app moves it to `notes.json.corrupt` and starts fresh instead of overwriting it. The file
+format is documented in [docs/notes-format.md](docs/notes-format.md).
 
 Once a day, before the first save, the notes file is copied to
 `backups/notes-YYYY-MM-DD.json` next to it (dates in UTC), and the newest 7 copies are kept.
@@ -177,7 +178,8 @@ and that version's changelog section as the notes. The Linux binaries are built 
 | `src/main.rs`     | Entry point: lock, load notes, start the GUI, startup errors  |
 | `src/lib.rs`      | Library root listing the modules below                        |
 | `benches/core.rs` | Criterion benchmarks                                          |
-| `tests/fixtures/` | Notes files saved by older versions, to test format upgrades  |
+| `tests/fixtures/` | A notes file for every format version, to test upgrades        |
+| `docs/notes-format.md` | Specification of the notes file format                 |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
 | `src/autostart.rs`| Start with the computer (registry on Windows, XDG on Linux)   |
