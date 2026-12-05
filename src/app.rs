@@ -2162,7 +2162,9 @@ mod tests {
             let mut harness = settings(state);
 
             harness.get_by_label("Check for updates").click();
-            harness.run();
+            // One frame, not `run`: the check's answer can arrive at any moment and asks for
+            // more frames, which `run` (waiting for the UI to settle) would count as a failure.
+            harness.step();
             assert!(harness.state().store.check_updates);
             assert!(
                 harness.state().dirty_since.is_some(),
