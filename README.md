@@ -151,7 +151,7 @@ CI runs the same checks on Windows x64, Linux x64 and Linux ARM64 for every push
 
 1. Set `version` in `Cargo.toml` and move the `[Unreleased]` notes in `CHANGELOG.md` under a
    heading for that version.
-2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+2. Commit, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
 
 The release workflow checks that the tag matches `Cargo.toml`, builds Windows x64, Linux x64
 and Linux ARM64 archives, and publishes them as a GitHub release with a `SHA256SUMS.txt` file
