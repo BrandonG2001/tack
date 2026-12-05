@@ -120,8 +120,10 @@ for example on Debian/Ubuntu:
 sudo apt install libxkbcommon-dev libwayland-dev libgl1-mesa-dev libx11-dev
 ```
 
-For real bold text on Linux, install DejaVu, Noto, or Liberation fonts (most distributions
-include one). Without them, bold text is shown with a brighter color instead.
+On Linux, notes use the desktop's sans-serif font as fontconfig (`fc-match`) picks it, when
+it has a separate bold face. Otherwise Tack looks for DejaVu Sans, Noto Sans or Liberation Sans
+in `~/.local/share/fonts`, `~/.fonts`, `/usr/local/share/fonts` and `/usr/share/fonts`. Without
+any of them, bold text is shown with a brighter color instead.
 
 ### Portable package
 

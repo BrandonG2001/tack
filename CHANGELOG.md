@@ -30,6 +30,11 @@ All notable changes to this project are documented here. The format is based on
   of dropping the new fields. A version 1 file is kept in `tests/fixtures` to test the upgrade.
 - Closing the list window now hides every window and keeps Tack running in the tray. Quit
   from the tray menu to exit. Without a tray icon, closing still quits.
+- On Linux, notes use the desktop's sans-serif font from fontconfig (`fc-match`) when it has
+  a bold face. Without fontconfig, DejaVu, Noto and Liberation Sans are also found in the user
+  font folders and `/usr/local/share/fonts`, not only at fixed paths under `/usr/share/fonts`.
+  Each face's weight is checked, and a font egui cannot read is skipped instead of stopping
+  the app.
 
 ## [0.2.0] - 2026-12-04
 

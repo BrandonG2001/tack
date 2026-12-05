@@ -21,6 +21,9 @@ eframe = { version = "0.37", default-features = false, features = [
     # Opens links clicked in notes in the default browser.
     "links",
 ] }
+# The font parser egui uses, to check a system font's weight and that egui can read it before
+# handing it over (egui stops the app on a font it cannot parse). Keep in step with egui's.
+skrifa = "0.44"
 # Error types for the storage layer and application-level error context.
 thiserror = "2.0"
 anyhow = "1.0"

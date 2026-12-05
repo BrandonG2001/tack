@@ -3019,6 +3019,7 @@ dependencies = [
  "egui_kittest",
  "serde",
  "serde_json",
+ "skrifa",
  "tempfile",
  "thiserror 2.0.21",
  "tray-icon",
