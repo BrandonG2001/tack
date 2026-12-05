@@ -108,6 +108,17 @@ cargo bench                                 # criterion benchmarks
 
 CI runs the same checks on Windows x64, Linux x64 and Linux ARM64 for every push.
 
+### Releasing
+
+1. Set `version` in `Cargo.toml` and move the `[Unreleased]` notes in `CHANGELOG.md` under a
+   heading for that version.
+2. Commit, then tag and push: `git tag v0.2.0 && git push origin v0.2.0`.
+
+The release workflow checks that the tag matches `Cargo.toml`, builds Windows x64, Linux x64
+and Linux ARM64 archives, and publishes them as a GitHub release with a `SHA256SUMS.txt` file
+and that version's changelog section as the notes. The Linux binaries are built on Ubuntu
+22.04 and run on any distribution with glibc 2.35 or newer.
+
 ### Benchmarks
 
 `cargo bench` times the work done per keystroke and per autosave on notes of 1 KB, 100 KB and

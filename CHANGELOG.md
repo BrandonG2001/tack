@@ -15,6 +15,8 @@ All notable changes to this project are documented here. The format is based on
 - `criterion` benchmarks (`cargo bench`) for layout, list normalization, formatting toggles and
   saving, on 1 KB, 100 KB and 1 MB notes.
 - Screen-reader names for the theme picker and the note editor.
+- Release workflow: pushing a `v*` tag publishes Windows x64, Linux x64 and Linux ARM64
+  archives with checksums and the changelog section as release notes.
 
 ### Changed
 
