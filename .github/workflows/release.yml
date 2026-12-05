@@ -58,4 +58,10 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --title "Tack $GITHUB_REF_NAME" --notes-file notes.md
+        # A tag with a suffix (v1.0.0-rc.1) is a pre-release: GitHub then leaves it out of
+        # "latest", so the update check does not offer it.
+        run: |
+          prerelease=()
+          if [[ $GITHUB_REF_NAME == *-* ]]; then prerelease=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Tack $GITHUB_REF_NAME" \
+            --notes-file notes.md "${prerelease[@]}"

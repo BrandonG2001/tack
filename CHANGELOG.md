@@ -46,6 +46,10 @@ All notable changes to this project are documented here. The format is based on
   `--release -- --ignored`), and startup time, memory per note window, idle CPU and program
   size (`scripts/measure-app.ps1` and `scripts/measure-app.sh`, which run a throwaway
   portable copy). New benchmarks time a whole key-press frame and loading the notes file.
+- A user guide with screenshots in the README, and `docs/release-checklist.md`: the hand
+  tests on Windows 10 and 11, Ubuntu GNOME (X11 and Wayland), KDE Plasma, Xfce and
+  Raspberry Pi OS that each release must pass. A tag with a suffix (`v1.0.0-rc.1`) is now
+  published as a pre-release, which the update check does not offer.
 - The notes file format is now version 3 (see `docs/notes-format.md`), for the update setting
   and the new colors; older Tack versions refuse a version 3 file instead of losing them.
 

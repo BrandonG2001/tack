@@ -6,6 +6,13 @@ A minimal, fast, memory-efficient sticky notes app written in Rust with
 [egui](https://github.com/emilk/egui). Each note is its own small native window with rich-text
 formatting, bulleted and numbered lists, colors, and an optional "always on top" pin.
 
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/overview-light.png">
+  <img src="docs/images/overview-dark.png" alt="The Tack list window next to three notes: a
+    yellow note with bold, italic, underlined and struck-through text, lists and a link; a
+    Midnight checklist; and a short green note">
+</picture>
+
 ## Features
 
 - **Rich text**: bold, italic, underline, strikethrough, inline code, headings, and links.
@@ -42,59 +49,31 @@ startup entry is the app's own and an uninstaller leaves it in place. An AppImag
 sign-in is started from where it is, so keep it in one place (moving it updates the entry the
 next time it runs). Each file's checksum is in `SHA256SUMS.txt`.
 
-## Usage
+## User guide
 
-The small **Tack** window lists all notes. Click a note to open it (or bring it to the
-front), use **+ New note** or **Ctrl+N** to create one, and pick a theme from the drop-down.
-Type in the **Search notes** box to show only notes containing that text (case is ignored).
-The picker next to it sorts the list by last edited (the default), title, color or creation
-order; **Star** keeps a note at the top whatever the order. Hover over a note to see when it
-was last edited.
-**Delete** moves a note to the trash, with an **Undo** link right after. **Trash** at the bottom
-lists deleted notes to restore them or delete them for good (Delete, then Confirm; **Empty
-trash** works the same way); notes are deleted for good 30 days after they were trashed.
-Closing a note that has no text deletes it right away. **Gather** moves every open note next to the
-list window, which brings back notes left off-screen after unplugging a monitor. **Export** (at
-the bottom) saves every note as a Markdown file in a new `Tack export` folder in your
-Documents folder; underline becomes `<u>...</u>` since Markdown has no underline syntax.
-To import, drop `.md`, `.markdown` or `.txt` files on any Tack window: each becomes a
-(closed) note, with the export conversions undone and Markdown `__bold__` read as bold.
+### Getting started
 
-The **tray icon** menu has **New note**, **Show notes**, **Hide notes** and **Quit**; clicking
-the icon itself shows the notes again. Closing the list window hides every window and keeps
-Tack running in the tray; use **Quit** to exit. Hidden notes stay open and come back where
-they were.
-Minimizing the list window also sends it to the tray instead of the taskbar, leaving the
-note windows where they are; **Show notes** brings it back. (Wayland does not tell apps that
-a window was minimized, so there it stays in the taskbar.)
-On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and most panels
-provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
-quits, as before.
+Start Tack and the small **Tack** window opens: the list of your notes. Click **+ New note**
+(or press **Ctrl+N**) and a note window opens, ready for typing. There is no Save button:
+every change is written to disk about half a second after you type.
 
-The list window works from the keyboard alone: Tab moves between the controls, Down in the
-search box goes to the first note, Up and Down move between notes, Enter opens the focused
-note and Delete moves it to the trash (focus moves on to the next note). Escape leaves Trash
-or Settings. Every control has a name for screen readers, which the tests check in every
-view.
+Close a note's window when you are done with it. The note stays in the list, and clicking its
+title opens it again where it was. A note closed with no text in it is deleted.
 
-**Settings** at the bottom of the list window shows the version, the notes folder (with an
-**Open** button, and whether portable mode is on), the two settings below and every keyboard
-shortcut. Click it again to go back to the notes.
+### Note windows
 
-Tick **Start with computer** in Settings to have Tack start in the tray when you sign in. On
-Windows this adds a `Tack` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
-on Linux it writes `~/.config/autostart/tack.desktop`. If Tack has moved since, it points the
-entry at its new place when it starts. While the copy the entry names still exists, other
-copies (a portable one, say) leave the entry alone and show the setting as off. Running
-`tack --hidden` yourself starts with every window hidden, unless there is no tray to bring
-them back from.
+Each note is its own window, which you can move and resize anywhere; Tack remembers where it
+was. The window title is the note's first line. The toolbar along the top has:
 
-Tick **Check for updates** in Settings (off until you turn it on) to have Tack ask GitHub for
-the latest release when it starts and once a day after. When there is a newer one, the list
-window shows it with a **Download** link to its release page; Tack never downloads or
-installs anything itself. The request is an ordinary HTTPS `GET` of a public page that
-carries nothing about you or your notes, made with the system's `curl` (or `wget` on Linux),
-so it follows the system's proxy settings. A failed check is only written to the log.
+- **B**, **I**, **U**, **S**, **&lt;/&gt;**, **•**, **1.** and **[ ]**: bold, italic, underline,
+  strikethrough, inline code, bulleted list, numbered list and checklist (see
+  [Formatting](#formatting)). Hover over a button to see its shortcut.
+- **Color**: the note's color, shown in its toolbar. Yellow, Green, Pink, Purple, Blue and
+  Gray, plus Charcoal and Midnight for dark themes.
+- **Pin**: keep the note above other windows.
+
+**Ctrl+scroll** (or **Ctrl+Plus** / **Ctrl+Minus**) zooms every Tack window at once, and
+**Ctrl+0** goes back to normal size.
 
 ### Formatting
 
@@ -124,6 +103,82 @@ In a list:
 - **Tab** / **Shift+Tab** indent and outdent the selected items.
 - Click a checklist box to check or uncheck it. Checked items are struck through, and are
   stored as `[x] `.
+
+### The list window
+
+- **Search notes** shows only the notes containing what you type (case is ignored).
+- The picker next to it sorts the list by **Last edited** (the default), **Title**, **Color**
+  or **Created** (creation order). **Star** keeps a note at the top whatever the order.
+  Hover over a note to see when it was last edited.
+- The theme picker at the top switches every window between **Dark** (the default),
+  **Light**, **Dark blue** and **Gray**.
+- **Gather** moves every open note next to the list window, which brings back notes left
+  off-screen after unplugging a monitor.
+- **Delete** moves a note to the trash, with an **Undo** link right after.
+
+Along the bottom:
+
+- **Settings** shows the version, the notes folder (with an **Open** button, and whether
+  portable mode is on), where the error log is, the two settings below and every keyboard
+  shortcut. Click it again, or press Escape, to go back to the notes.
+- **Trash (N)** lists deleted notes, to **Restore** them or delete them for good (**Delete**,
+  then **Confirm**; **Empty trash** works the same way). Notes are deleted for good 30 days
+  after they were trashed. The trash also restores a daily backup (see
+  [Where notes are stored](#where-notes-are-stored)).
+- **Export** saves every note as a Markdown file in a new `Tack export` folder in your
+  Documents folder. Underline becomes `<u>...</u>`, since Markdown has no underline syntax.
+
+To import notes, drop `.md`, `.markdown` or `.txt` files on any Tack window: each becomes a
+(closed) note, with the export conversions undone and Markdown `__bold__` read as bold.
+
+### The tray
+
+The **tray icon** menu has **New note**, **Show notes**, **Hide notes** and **Quit**; clicking
+the icon itself shows the notes again. Closing the list window hides every window and keeps
+Tack running in the tray; use **Quit** to exit. Hidden notes stay open and come back where
+they were. Minimizing the list window also sends it to the tray instead of the taskbar,
+leaving the note windows where they are. (Wayland does not tell apps that a window was
+minimized, so there it stays in the taskbar.)
+
+On Linux the icon needs a StatusNotifierItem tray, which KDE, Xfce, Cinnamon and most panels
+provide; on GNOME, install the AppIndicator extension. Without a tray, closing the list window
+quits.
+
+### Keyboard
+
+The list window works from the keyboard alone: **Tab** moves between the controls, and every
+control has a name for screen readers, which the tests check in every view.
+
+| Action                                  | Keys                                 |
+|-----------------------------------------|--------------------------------------|
+| New note                                | Ctrl+N                               |
+| From the search box to the first note   | Down                                 |
+| Next / previous note in the list        | Down / Up                            |
+| Open the focused note                   | Enter                                |
+| Move the focused note to the trash      | Delete (focus moves to the next note) |
+| Leave Trash or Settings                 | Escape                               |
+| Format text, make lists                 | See [Formatting](#formatting)        |
+| Indent / outdent a list item            | Tab / Shift+Tab                      |
+| Open a link                             | Ctrl+click                           |
+| Zoom                                    | Ctrl+scroll, Ctrl+Plus / Ctrl+Minus  |
+| Reset the zoom                          | Ctrl+0                               |
+
+### Settings
+
+Tick **Start with computer** in Settings to have Tack start in the tray when you sign in. On
+Windows this adds a `Tack` value under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`;
+on Linux it writes `~/.config/autostart/tack.desktop`. If Tack has moved since, it points the
+entry at its new place when it starts. While the copy the entry names still exists, other
+copies (a portable one, say) leave the entry alone and show the setting as off. Running
+`tack --hidden` yourself starts with every window hidden, unless there is no tray to bring
+them back from.
+
+Tick **Check for updates** in Settings (off until you turn it on) to have Tack ask GitHub for
+the latest release when it starts and once a day after. When there is a newer one, the list
+window shows it with a **Download** link to its release page; Tack never downloads or
+installs anything itself. The request is an ordinary HTTPS `GET` of a public page that
+carries nothing about you or your notes, made with the system's `curl` (or `wget` on Linux),
+so it follows the system's proxy settings. A failed check is only written to the log.
 
 ## Where notes are stored
 
@@ -199,8 +254,11 @@ CI runs the same checks on Windows x64, Linux x64 and Linux ARM64 for every push
 1. Check the performance budgets in [docs/performance.md](docs/performance.md): the budget
    tests and `scripts/measure-app.ps1` / `scripts/measure-app.sh`.
 2. Set `version` in `Cargo.toml` and move the `[Unreleased]` notes in `CHANGELOG.md` under a
-   heading for that version.
-3. Commit, then tag and push: `git tag v0.3.0 && git push origin v0.3.0`.
+   heading for that version. Commit and push.
+3. Run the [release test checklist](docs/release-checklist.md) on the packages CI built for
+   that commit.
+4. Tag and push: `git tag v1.0.0 && git push origin v1.0.0`. A tag with a suffix, such as
+   `v1.0.0-rc.1`, is published as a pre-release, which the update check does not offer.
 
 The release workflow checks that the tag matches `Cargo.toml`, builds Windows x64, Linux x64
 and Linux ARM64 archives and installers (`.github/workflows/package.yml`, which CI also runs),
@@ -241,6 +299,8 @@ stay within are in [docs/performance.md](docs/performance.md):
 | `tests/fixtures/` | A notes file for every format version, to test upgrades        |
 | `docs/notes-format.md` | Specification of the notes file format                 |
 | `docs/performance.md` | Performance budgets, how to check them, latest figures  |
+| `docs/images/`    | Screenshots used in this README                               |
+| `docs/release-checklist.md` | Hand tests on real desktops before each release     |
 | `packaging/`      | Installer sources and build scripts (MSI, .deb, AppImage)     |
 | `build.rs`        | Embeds the icon into the Windows executable                   |
 | `src/app.rs`      | Manager window, note windows, autosave                        |
