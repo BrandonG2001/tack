@@ -66,6 +66,9 @@ All notable changes to this project are documented here. The format is based on
 
 ### Fixed
 
+- **Ctrl+B**, a word, then **Ctrl+B** again now ends the bold (and the same for the other
+  styles): the second press steps past the closing marker. It used to insert another empty
+  pair, leaving stray `****` that moved along with the cursor.
 - Starting a second copy of Tack (a portable one, or a newer download) pointed the
   **Start with computer** entry at itself, so the copy you set up stopped starting at sign-in.
   Now only a copy whose entry names a program that is gone takes the entry over.

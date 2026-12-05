@@ -94,7 +94,8 @@ except on the line containing the cursor, so notes read like rich text.
 | Link           |                  | `https://...` or `http://...`; Ctrl+click to open |
 
 Each toolbar button toggles its format on the selection. With nothing selected, it inserts
-a marker pair and places the cursor between the markers.
+a marker pair and places the cursor between the markers; at the end of text in that format,
+it steps past the closing marker, so **Ctrl+B**, a word and **Ctrl+B** again ends the bold.
 
 In a list:
 

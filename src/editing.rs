@@ -7,8 +7,8 @@ use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::markup::{
-    BULLET_MARKER, DONE_TASK_MARKER, INDENT, InlineStyle, ListKind, ListPrefix, TASK_MARKER,
-    line_prefix_len, parse_list_prefix, parse_task_marker,
+    BULLET_MARKER, DONE_TASK_MARKER, INDENT, InlineStyle, LineTokens, ListKind, ListPrefix,
+    TASK_MARKER, line_prefix_len, parse_list_prefix, parse_task_marker,
 };
 
 /// A text selection as byte offsets with `start <= end`. Empty when it is a plain caret.
@@ -185,6 +185,23 @@ fn trailing_run(text: &str, byte: u8) -> usize {
         .count()
 }
 
+/// The end of the closing `style` marker that starts at `caret`, if one does.
+fn closing_marker_end(text: &str, caret: usize, style: InlineStyle) -> Option<usize> {
+    let line_start = line_start(text, caret);
+    let mut tokens = LineTokens::default();
+    tokens.scan(&text[line_start..line_end(text, caret)]);
+    // A style's markers come in pairs, opening then closing, so the closing ones are the
+    // odd-numbered (counting from 0).
+    tokens
+        .markers
+        .iter()
+        .filter(|marker| marker.style == style)
+        .skip(1)
+        .step_by(2)
+        .find(|marker| line_start + marker.start == caret)
+        .map(|marker| line_start + marker.end())
+}
+
 /// Number of consecutive `byte`s at the start of `text`.
 fn leading_run(text: &str, byte: u8) -> usize {
     text.bytes()
@@ -237,8 +254,9 @@ fn exclude_inner_markers(text: &str, segment: Range<usize>, style: InlineStyle) 
 ///
 /// With an empty selection a marker pair is inserted and the caret placed between it; if the
 /// caret already sits between markers of the style (as right after inserting a pair), they are
-/// removed instead. If every selected line segment already has the style it is removed;
-/// otherwise it is added to each. Toggling twice in a row gives back the original text.
+/// removed instead, and if it sits on the closing marker of a styled span, it moves past it.
+/// If every selected line segment already has the style it is removed; otherwise it is added
+/// to each. Toggling twice in a row gives back the original text.
 ///
 /// # Arguments
 ///
@@ -275,6 +293,11 @@ pub fn toggle_inline(text: &mut String, selection: Selection, style: InlineStyle
         ) {
             text.replace_range(caret - len..caret + len, "");
             return Selection::caret(caret - len);
+        }
+        // Pressed at the end of a styled span (`**word|**`): step over the closing marker, so
+        // what is typed next is plain, as in other editors.
+        if let Some(after) = closing_marker_end(text, caret, style) {
+            return Selection::caret(after);
         }
         text.insert_str(caret, marker);
         text.insert_str(caret, marker);
@@ -745,6 +768,36 @@ mod tests {
         let selection = toggle_inline(&mut text, Selection::caret(1), InlineStyle::Code);
         assert_eq!(text, "a``b");
         assert_eq!(selection, Selection::caret(2));
+    }
+
+    #[test]
+    fn shortcut_at_the_end_of_a_styled_span_steps_out_of_it() {
+        // Ctrl+B, type, Ctrl+B, type: the second press ends the bold instead of adding `****`.
+        let mut text = String::new();
+        let mut caret = toggle_inline(&mut text, Selection::caret(0), InlineStyle::Bold);
+        text.insert_str(caret.start, "bold");
+        caret = Selection::caret(caret.start + 4);
+        caret = toggle_inline(&mut text, caret, InlineStyle::Bold);
+        text.insert_str(caret.start, " plain");
+        assert_eq!(text, "**bold** plain");
+
+        let mut text = String::from("a *b* c");
+        assert_eq!(
+            toggle_inline(&mut text, Selection::caret(4), InlineStyle::Italic),
+            Selection::caret(5)
+        );
+        assert_eq!(text, "a *b* c");
+    }
+
+    #[test]
+    fn shortcut_before_an_opening_marker_or_another_style_inserts_a_pair() {
+        let mut text = String::from("**b**");
+        toggle_inline(&mut text, Selection::caret(0), InlineStyle::Bold);
+        assert_eq!(text, "******b**");
+
+        let mut text = String::from("**b**");
+        toggle_inline(&mut text, Selection::caret(3), InlineStyle::Underline);
+        assert_eq!(text, "**b____**");
     }
 
     #[test]
