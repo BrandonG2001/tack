@@ -5,7 +5,8 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Frame, Id, Key, KeyboardShortcut, Modifiers, RichText, TextBuffer, Ui,
+    self, CursorIcon, Frame, Id, Key, KeyboardShortcut, Modifiers, OpenUrl, Response, RichText,
+    TextBuffer, Ui,
     text::{ByteIndex, CCursor, CCursorRange, Galley},
     text_edit::TextEditState,
     text_selection::text_cursor_state::{byte_index_from_char_index, char_index_from_byte_index},
@@ -173,6 +174,44 @@ fn commit(ui: &Ui, id: Id, state: &mut TextEditState, text: &mut String, selecti
     state.clone().store(ui.ctx(), id);
 }
 
+/// Make links in the editor clickable: Ctrl+click opens the link under the mouse pointer.
+///
+/// A plain click still places the caret, so link text stays easy to edit.
+///
+/// # Arguments
+///
+/// * `ui` - The editor's `Ui`
+/// * `text` - Note text, as laid out in `galley`
+/// * `galley` - The laid-out text from this frame
+/// * `galley_pos` - Where `galley` was drawn on screen
+/// * `response` - The editor's response
+///
+/// # Returns
+///
+/// `response`, with a hint on how to open a link while one is hovered.
+fn handle_links(
+    ui: &Ui,
+    text: &str,
+    galley: &Galley,
+    galley_pos: egui::Pos2,
+    response: Response,
+) -> Response {
+    let hovered_link = response.hover_pos().and_then(|pointer| {
+        let cursor = galley.cursor_from_pos(pointer - galley_pos);
+        markup::link_at(text, byte_index_from_char_index(text, cursor.index).0)
+    });
+    let Some(link) = hovered_link else {
+        return response;
+    };
+    if ui.input(|input| input.modifiers.command) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        if response.clicked() {
+            ui.ctx().open_url(OpenUrl::new_tab(&text[link]));
+        }
+    }
+    response.on_hover_text("Ctrl+click to open the link")
+}
+
 /// Show the note editor filling the available space.
 ///
 /// # Arguments
@@ -247,6 +286,7 @@ pub fn show(
     // the response by value and hands it back, which moves it out of `output`; the other fields
     // of `output` stay usable on their own.
     let response = output.response.response.accessible_name("Note text");
+    let response = handle_links(ui, text, &output.galley, output.galley_pos, response);
     let Some(range) = output.cursor_range else {
         return changed;
     };

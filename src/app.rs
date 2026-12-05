@@ -925,24 +925,62 @@ mod tests {
             assert_eq!(first_note(&harness).text, "[ ] ");
         }
 
+        /// Click the editor `offset` points from its top-left corner while holding `modifiers`.
+        ///
+        /// # Returns
+        ///
+        /// The URLs the click asked egui to open.
+        fn click_editor(
+            harness: &mut Harness<'_, AppState>,
+            offset: Vec2,
+            modifiers: Modifiers,
+        ) -> Vec<String> {
+            let position = harness.get_by_label("Note text").rect().min + offset;
+            // The modifier keys stay held for the whole click, as they would be by hand.
+            harness.event(Event::ModifiersChanged(modifiers));
+            harness.event(Event::PointerMoved(position));
+            let mut opened = Vec::new();
+            for pressed in [true, false] {
+                harness.event(Event::PointerButton {
+                    pos: position,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                });
+                harness.step();
+                opened.extend(harness.output().platform_output.commands.iter().filter_map(
+                    |command| match command {
+                        egui::OutputCommand::OpenUrl(open) => Some(open.url.clone()),
+                        _ => None,
+                    },
+                ));
+            }
+            harness.event(Event::ModifiersChanged(Modifiers::NONE));
+            harness.run();
+            opened
+        }
+
         #[test]
         fn clicking_a_checkbox_toggles_it() {
             let (mut state, _dir) = temp_state(1);
             state.store.notes[0].text = String::from("[ ] milk");
             let mut harness = note_window(state);
             // The box is the first thing on the first line of the editor.
-            let position = harness.get_by_label("Note text").rect().min + egui::vec2(4.0, 8.0);
-            for pressed in [true, false] {
-                harness.event(Event::PointerButton {
-                    pos: position,
-                    button: egui::PointerButton::Primary,
-                    pressed,
-                    modifiers: Modifiers::NONE,
-                });
-                harness.step();
-            }
-            harness.run();
+            click_editor(&mut harness, egui::vec2(4.0, 8.0), Modifiers::NONE);
             assert_eq!(first_note(&harness).text, "[x] milk");
+        }
+
+        #[test]
+        fn ctrl_click_opens_links_and_plain_click_does_not() {
+            let (mut state, _dir) = temp_state(1);
+            state.store.notes[0].text = String::from("https://example.com/page");
+            let mut harness = note_window(state);
+            let on_link = egui::vec2(30.0, 8.0);
+            assert!(click_editor(&mut harness, on_link, Modifiers::NONE).is_empty());
+            assert_eq!(
+                click_editor(&mut harness, on_link, Modifiers::COMMAND),
+                vec![String::from("https://example.com/page")]
+            );
         }
 
         #[test]

@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format is based on
   case.
 - **Checklists**: `[ ] item` lines with a clickable box (toolbar button or Ctrl+Shift+C). Typing
   `- [ ] ` also starts one, Enter continues the list, and checked items are struck through.
+- **Clickable links**: `http://` and `https://` addresses are underlined in the accent color.
+  Ctrl+click opens them in the default browser; a plain click still edits the text.
 - Screen-reader names for the theme picker and the note editor.
 - Release workflow: pushing a `v*` tag publishes Windows x64, Linux x64 and Linux ARM64
   archives with checksums and the changelog section as release notes.

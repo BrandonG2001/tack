@@ -8,7 +8,8 @@ formatting, bulleted and numbered lists, colors, and an optional "always on top"
 
 ## Features
 
-- **Rich text**: bold, italic, underline, strikethrough, inline code, and headings.
+- **Rich text**: bold, italic, underline, strikethrough, inline code, headings, and links.
+  Ctrl+click a link to open it in your browser.
 - **Lists**: bulleted lists, numbered lists and checklists, with automatic continuation on
   Enter, nesting with Tab / Shift+Tab, and automatic renumbering.
 - **One window per note**: each note window repaints independently and only on input, so idle
@@ -46,6 +47,7 @@ except on the line containing the cursor, so notes read like rich text.
 | Numbered list  | Ctrl+Shift+O     | start a line with `1. ` |
 | Checklist      | Ctrl+Shift+C     | start a line with `[ ] ` or `- [ ] ` |
 | Heading        |                  | `# `, `## `, `### ` |
+| Link           |                  | `https://...` or `http://...`; Ctrl+click to open |
 
 Each toolbar button toggles its format on the selection. With nothing selected, it inserts
 a marker pair and places the cursor between the markers.

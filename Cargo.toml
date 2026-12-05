@@ -18,6 +18,8 @@ eframe = { version = "0.37", default-features = false, features = [
     "clipboard",
     "wayland",
     "x11",
+    # Opens links clicked in notes in the default browser.
+    "links",
 ] }
 # Error types for the storage layer and application-level error context.
 thiserror = "2.0"

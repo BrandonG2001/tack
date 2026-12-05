@@ -15,6 +15,7 @@
 //! | `1. item`         | numbered list   |
 //! | `[ ] item`        | checklist item  |
 //! | `[x] item`        | checked item    |
+//! | `https://...`     | link            |
 //!
 //! Formatting markers are drawn dimmed on the lines that contain the text cursor and collapsed
 //! to near-zero width everywhere else, so the note reads like rich text while remaining easy to
@@ -232,72 +233,164 @@ fn is_isolated(line: &str, start: usize, end: usize) -> bool {
     before.is_none_or(char::is_whitespace) && after.is_none_or(char::is_whitespace)
 }
 
-/// Find all paired formatting markers in a single line.
+/// URL schemes recognized as links.
+const LINK_SCHEMES: [&str; 2] = ["https://", "http://"];
+
+/// Characters that end the sentence or formatting around a link rather than the link itself,
+/// e.g. the `.` in `see https://a.io.` or the `**` in `**https://a.io**`.
+const LINK_TRAILING_CHARS: [char; 14] = [
+    '.', ',', ';', ':', '!', '?', ')', ']', '\'', '"', '*', '_', '~', '`',
+];
+
+/// Byte length of the link at the start of `text`, or `None` if it does not start with one.
 ///
-/// Runs in O(n): one scan to tokenize, then unpaired trailing markers are discarded so a stray
-/// `*` never styles the rest of the line. Markers inside a code span are ignored.
+/// A link runs to the next whitespace, minus trailing sentence punctuation.
+fn link_len(text: &str) -> Option<usize> {
+    let scheme = LINK_SCHEMES
+        .into_iter()
+        .find(|scheme| text.starts_with(scheme))?;
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    let len = text[..end].trim_end_matches(LINK_TRAILING_CHARS).len();
+    // A bare scheme such as `https://` is not a link yet.
+    (len > scheme.len()).then_some(len)
+}
+
+/// Formatting markers and links found in one line, with buffers reused from line to line.
+#[derive(Debug, Default)]
+struct LineTokens {
+    /// Paired formatting markers, in order.
+    markers: Vec<Marker>,
+    /// Byte ranges of links, in order. Links never contain markers.
+    links: Vec<Range<usize>>,
+}
+
+impl LineTokens {
+    /// Find all paired formatting markers and links in a single line.
+    ///
+    /// Runs in O(n): one scan to tokenize, then unpaired trailing markers are discarded so a
+    /// stray `*` never styles the rest of the line. Markers inside a code span or a link (where
+    /// `__` or `*` are part of the address) are ignored.
+    ///
+    /// # Arguments
+    ///
+    /// * `line` - Text of one line (no newline); the previous line's tokens are cleared first
+    fn scan(&mut self, line: &str) {
+        let Self { markers, links } = self;
+        markers.clear();
+        links.clear();
+        let bytes = line.as_bytes();
+        let mut counts = [0_usize; 4];
+        let mut index = 0;
+        while index < bytes.len() {
+            let next = bytes.get(index + 1).copied();
+            let style = match bytes[index] {
+                b'`' => {
+                    // Code spans are only formed when a closing backtick exists on the same line.
+                    if let Some(close) = line[index + 1..].find('`') {
+                        let close = index + 1 + close;
+                        markers.push(Marker {
+                            start: index,
+                            style: InlineStyle::Code,
+                        });
+                        markers.push(Marker {
+                            start: close,
+                            style: InlineStyle::Code,
+                        });
+                        index = close + 1;
+                    } else {
+                        index += 1;
+                    }
+                    continue;
+                }
+                // A link starts a word: `xhttps://` is not one.
+                b'h' if !line[..index]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric) =>
+                {
+                    match link_len(&line[index..]) {
+                        Some(len) => {
+                            links.push(index..index + len);
+                            index += len;
+                        }
+                        None => index += 1,
+                    }
+                    continue;
+                }
+                b'*' if next == Some(b'*') => InlineStyle::Bold,
+                b'*' => InlineStyle::Italic,
+                b'_' if next == Some(b'_') => InlineStyle::Underline,
+                b'~' if next == Some(b'~') => InlineStyle::Strikethrough,
+                _ => {
+                    index += 1;
+                    continue;
+                }
+            };
+            let end = index + style.marker().len();
+            if !is_isolated(line, index, end) {
+                markers.push(Marker {
+                    start: index,
+                    style,
+                });
+                counts[style as usize] += 1;
+            }
+            index = end;
+        }
+        for style in [
+            InlineStyle::Bold,
+            InlineStyle::Italic,
+            InlineStyle::Underline,
+            InlineStyle::Strikethrough,
+        ] {
+            if counts[style as usize] % 2 == 1
+                && let Some(position) = markers.iter().rposition(|marker| marker.style == style)
+            {
+                markers.remove(position);
+            }
+        }
+    }
+}
+
+/// Find the link at `position`, e.g. under the mouse pointer.
 ///
 /// # Arguments
 ///
-/// * `line` - Text of one line (no newline)
-/// * `markers` - Output buffer; cleared first and reused to avoid per-line allocations
-fn find_markers(line: &str, markers: &mut Vec<Marker>) {
-    markers.clear();
-    let bytes = line.as_bytes();
-    let mut counts = [0_usize; 4];
-    let mut index = 0;
-    while index < bytes.len() {
-        let next = bytes.get(index + 1).copied();
-        let style = match bytes[index] {
-            b'`' => {
-                // Code spans are only formed when a closing backtick exists on the same line.
-                if let Some(close) = line[index + 1..].find('`') {
-                    let close = index + 1 + close;
-                    markers.push(Marker {
-                        start: index,
-                        style: InlineStyle::Code,
-                    });
-                    markers.push(Marker {
-                        start: close,
-                        style: InlineStyle::Code,
-                    });
-                    index = close + 1;
-                } else {
-                    index += 1;
-                }
-                continue;
-            }
-            b'*' if next == Some(b'*') => InlineStyle::Bold,
-            b'*' => InlineStyle::Italic,
-            b'_' if next == Some(b'_') => InlineStyle::Underline,
-            b'~' if next == Some(b'~') => InlineStyle::Strikethrough,
-            _ => {
-                index += 1;
-                continue;
-            }
-        };
-        let end = index + style.marker().len();
-        if !is_isolated(line, index, end) {
-            markers.push(Marker {
-                start: index,
-                style,
-            });
-            counts[style as usize] += 1;
-        }
-        index = end;
-    }
-    for style in [
-        InlineStyle::Bold,
-        InlineStyle::Italic,
-        InlineStyle::Underline,
-        InlineStyle::Strikethrough,
-    ] {
-        if counts[style as usize] % 2 == 1
-            && let Some(position) = markers.iter().rposition(|marker| marker.style == style)
-        {
-            markers.remove(position);
-        }
-    }
+/// * `text` - The full note text
+/// * `position` - A byte offset on a character boundary; the end of a link counts as on it
+///
+/// # Returns
+///
+/// The link's byte range in `text`, or `None` if there is no link at `position`.
+///
+/// # Examples
+///
+/// ```
+/// use tack::markup::link_at;
+///
+/// let text = "see https://example.com.";
+/// assert_eq!(link_at(text, 10), Some(4..23));
+/// assert_eq!(link_at(text, 1), None);
+/// ```
+#[must_use]
+pub fn link_at(text: &str, position: usize) -> Option<Range<usize>> {
+    let line_start = text[..position].rfind('\n').map_or(0, |index| index + 1);
+    let line_end = text[position..]
+        .find('\n')
+        .map_or(text.len(), |index| position + index);
+    let line = &text[line_start..line_end];
+    let content_start = line_start + line_prefix_len(line);
+    let mut tokens = LineTokens::default();
+    tokens.scan(&text[content_start..line_end]);
+    tokens
+        .links
+        .into_iter()
+        .map(|link| content_start + link.start..content_start + link.end)
+        .find(|link| (link.start..=link.end).contains(&position))
+}
+
+/// Thickness of underlines and strikethroughs for text of `size` points.
+fn decoration_width(size: f32) -> f32 {
+    (size / 14.0).max(1.0)
 }
 
 /// Colors and fonts used to render note markup.
@@ -335,7 +428,7 @@ impl MarkupTheme {
         } else {
             self.text_color
         };
-        let line = Stroke::new((size / 14.0).max(1.0), color);
+        let line = Stroke::new(decoration_width(size), color);
         TextFormat {
             font_id: FontId::new(size, family),
             color,
@@ -373,6 +466,15 @@ impl MarkupTheme {
         }
     }
 
+    /// Text format for a link: the content style, in the accent color and underlined.
+    fn link_format(&self, size: f32, styles: StyleSet) -> TextFormat {
+        TextFormat {
+            color: self.accent_color,
+            underline: Stroke::new(decoration_width(size), self.accent_color),
+            ..self.text_format(size, styles)
+        }
+    }
+
     /// Text format for a bullet or list number.
     fn list_format(&self, size: f32) -> TextFormat {
         TextFormat {
@@ -406,6 +508,55 @@ fn push_section(job: &mut LayoutJob, byte_range: Range<usize>, format: TextForma
     });
 }
 
+/// What is needed to lay out the text between the markers of one line.
+struct LineText<'a> {
+    theme: &'a MarkupTheme,
+    /// Font size of the line (headings are larger).
+    size: f32,
+    /// Byte offset of the line's content in the note.
+    offset: usize,
+    /// The line's links, relative to its content and sorted.
+    links: &'a [Range<usize>],
+}
+
+impl LineText<'_> {
+    /// Append the content text in `range` (relative to the line content), styling the parts
+    /// covered by links as links.
+    ///
+    /// Links never contain markers, so a link is always inside one such range.
+    fn push(&self, job: &mut LayoutJob, range: Range<usize>, styles: StyleSet) {
+        // Binary search for the first link in `range` instead of rescanning every link.
+        let first = self.links.partition_point(|link| link.start < range.start);
+        let links = self.links[first..]
+            .iter()
+            .take_while(|link| link.end <= range.end);
+        let mut position = range.start;
+        for link in links {
+            self.push_section(
+                job,
+                position..link.start,
+                self.theme.text_format(self.size, styles),
+            );
+            self.push_section(job, link.clone(), self.theme.link_format(self.size, styles));
+            position = link.end;
+        }
+        self.push_section(
+            job,
+            position..range.end,
+            self.theme.text_format(self.size, styles),
+        );
+    }
+
+    /// [`push_section`] with `range` relative to the line content.
+    fn push_section(&self, job: &mut LayoutJob, range: Range<usize>, format: TextFormat) {
+        push_section(
+            job,
+            self.offset + range.start..self.offset + range.end,
+            format,
+        );
+    }
+}
+
 /// Convert note text into a styled [`LayoutJob`] for the editor.
 ///
 /// Every byte of `text` is covered by exactly one section so cursor positions in the editor map
@@ -435,7 +586,7 @@ pub fn layout_job(
     };
     job.wrap.max_width = wrap_width;
 
-    let mut markers = Vec::new();
+    let mut tokens = LineTokens::default();
     let mut line_start = 0;
     for line in text.split('\n') {
         let line_end = line_start + line.len();
@@ -471,14 +622,16 @@ pub fn layout_job(
 
         let content = &line[content_start..];
         let content_offset = line_start + content_start;
-        find_markers(content, &mut markers);
+        tokens.scan(content);
+        let line_text = LineText {
+            theme,
+            size,
+            offset: content_offset,
+            links: &tokens.links,
+        };
         let mut position = 0;
-        for &marker in &markers {
-            push_section(
-                &mut job,
-                content_offset + position..content_offset + marker.start,
-                theme.text_format(size, styles),
-            );
+        for &marker in &tokens.markers {
+            line_text.push(&mut job, position..marker.start, styles);
             push_section(
                 &mut job,
                 content_offset + marker.start..content_offset + marker.end(),
@@ -487,11 +640,7 @@ pub fn layout_job(
             styles = styles.toggled(marker.style);
             position = marker.end();
         }
-        push_section(
-            &mut job,
-            content_offset + position..line_end,
-            theme.text_format(size, styles),
-        );
+        line_text.push(&mut job, position..content.len(), styles);
 
         if line_end < text.len() {
             push_section(
@@ -531,12 +680,60 @@ mod tests {
     }
 
     fn styles_of(line: &str) -> Vec<(InlineStyle, usize)> {
-        let mut markers = Vec::new();
-        find_markers(line, &mut markers);
-        markers
+        let mut tokens = LineTokens::default();
+        tokens.scan(line);
+        tokens
+            .markers
             .iter()
             .map(|marker| (marker.style, marker.start))
             .collect()
+    }
+
+    fn links_of(line: &str) -> Vec<Range<usize>> {
+        let mut tokens = LineTokens::default();
+        tokens.scan(line);
+        tokens.links
+    }
+
+    #[test]
+    fn finds_links_and_trims_sentence_punctuation() {
+        assert_eq!(links_of("go to https://a.io/x."), vec![6..20]);
+        assert_eq!(
+            links_of("(http://a.io) and https://b.io"),
+            vec![1..12, 18..30]
+        );
+        assert_eq!(links_of("https:// alone"), vec![]);
+        assert_eq!(links_of("xhttps://a.io"), vec![]);
+    }
+
+    #[test]
+    fn markers_inside_links_are_ignored() {
+        assert_eq!(styles_of("https://a.io/__init__*x*"), vec![]);
+        assert_eq!(
+            styles_of("**https://a.io** b"),
+            vec![(InlineStyle::Bold, 0), (InlineStyle::Bold, 14)]
+        );
+    }
+
+    #[test]
+    fn link_at_finds_links_on_any_line_after_prefixes() {
+        let text = "intro\n\u{2022} see https://a.io/x now";
+        let start = text.find("https").expect("link");
+        let link = start..start + "https://a.io/x".len();
+        assert_eq!(link_at(text, start), Some(link.clone()));
+        assert_eq!(link_at(text, link.end), Some(link));
+        assert_eq!(link_at(text, 2), None);
+        assert_eq!(link_at(text, text.len()), None);
+    }
+
+    #[test]
+    fn layout_styles_links() {
+        let text = "a https://a.io b";
+        let job = layout_job(text, &theme(), None, 200.0);
+        assert_eq!(format_at(&job, 5).color, Color32::BLUE);
+        assert_ne!(format_at(&job, 5).underline, Stroke::NONE);
+        assert_eq!(format_at(&job, 0).color, Color32::WHITE);
+        assert_eq!(format_at(&job, 15).color, Color32::WHITE);
     }
 
     /// Return the section covering `byte` in a laid-out job.
