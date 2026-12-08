@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format is based on
   pinned (**Pin**, always on top). A note window you leave now lets go of the text cursor, so
   its blinking no longer repaints the pinned window over and over, which kept Windows from
   redrawing the list window.
+- List keys typed faster than the screen redraws (two **Enter** presses, or **Enter** then
+  **Tab**, arriving together) now act as if typed one at a time. The second Enter used to add
+  a plain new line instead of ending the list, and an Enter after typed text could continue the
+  list from where the cursor was before the text.
 
 ## [1.0.0-rc.1] - 2026-12-05
 
