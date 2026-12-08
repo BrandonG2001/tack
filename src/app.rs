@@ -1272,7 +1272,7 @@ impl AppState {
             (
                 viewport.close_requested(),
                 viewport.minimized == Some(true),
-                viewport.focused == Some(true),
+                viewport.focused,
                 viewport.outer_rect,
                 viewport.inner_rect,
             )
@@ -1326,9 +1326,19 @@ impl AppState {
                     }
                 }
             });
-        // Clicking anywhere in a focused note (or focusing its window) puts the caret in it.
-        if focused && ctx.memory(|memory| memory.focused().is_none()) {
-            ctx.memory_mut(|memory| memory.request_focus(editor_id(id)));
+        match focused {
+            // Clicking anywhere in a focused note (or focusing its window) puts the caret in it.
+            Some(true) => {
+                if ctx.memory(|memory| memory.focused().is_none()) {
+                    ctx.memory_mut(|memory| memory.request_focus(editor_id(id)));
+                }
+            }
+            // A note the user left lets go of the caret, so its blinking stops repainting the
+            // window. On Windows a pinned (topmost) note that kept repainting starved every
+            // other Tack window of redraws: the list window stopped reacting to clicks and keys.
+            Some(false) => ctx.memory_mut(|memory| memory.surrender_focus(editor_id(id))),
+            // Unknown (some platforms and the GUI tests never report window focus): leave it.
+            None => {}
         }
 
         if changed {
@@ -2706,6 +2716,40 @@ mod tests {
             harness.run();
             assert_eq!(first_note(&harness).text, "milk");
             assert!(first_note(&harness).modified.is_some());
+        }
+
+        #[test]
+        fn a_note_window_takes_the_caret_when_focused_and_lets_go_when_left() {
+            let (state, _dir) = temp_state(1);
+            let mut harness = note_window(state);
+            let editor_has_focus = |harness: &Harness<'_, AppState>| {
+                harness
+                    .get_by_role(Role::MultilineTextInput)
+                    .accesskit_node()
+                    .is_focused()
+            };
+            // `ViewportInfo::focused` is what the OS reports for the window; the harness
+            // reports nothing (`None`) unless a test sets it.
+            let set_window_focus = |harness: &mut Harness<'_, AppState>, focused| {
+                harness
+                    .input_mut()
+                    .viewports
+                    .entry(ViewportId::ROOT)
+                    .or_default()
+                    .focused = Some(focused);
+                harness.run();
+            };
+
+            set_window_focus(&mut harness, true);
+            assert!(
+                editor_has_focus(&harness),
+                "focusing the window puts the caret in it"
+            );
+            set_window_focus(&mut harness, false);
+            assert!(
+                !editor_has_focus(&harness),
+                "a blinking caret in a left note repaints it"
+            );
         }
 
         #[test]

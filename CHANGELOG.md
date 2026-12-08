@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, the list window no longer stops reacting to clicks and keys while a note is
+  pinned (**Pin**, always on top). A note window you leave now lets go of the text cursor, so
+  its blinking no longer repaints the pinned window over and over, which kept Windows from
+  redrawing the list window.
+
 ## [1.0.0-rc.1] - 2026-12-05
 
 ### Added
