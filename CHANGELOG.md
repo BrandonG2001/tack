@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+## [1.0.0-rc.2] - 2026-12-08
+
 ### Fixed
 
 - On Windows, the list window no longer stops reacting to clicks and keys while a note is
@@ -16,6 +18,11 @@ All notable changes to this project are documented here. The format is based on
   **Tab**, arriving together) now act as if typed one at a time. The second Enter used to add
   a plain new line instead of ending the list, and an Enter after typed text could continue the
   list from where the cursor was before the text.
+
+### Known issues
+
+- Screen readers see the list window but not the note windows, so a note's text cannot be
+  read aloud yet: eframe 0.37 connects AccessKit to an app's first window only.
 
 ## [1.0.0-rc.1] - 2026-12-05
 
@@ -204,7 +211,8 @@ All notable changes to this project are documented here. The format is based on
   strikethrough, inline code, headings, bulleted and numbered lists), autosave with atomic
   writes, portable mode, Dark / Light / Dark blue / Gray themes, and Ctrl+scroll zoom.
 
-[Unreleased]: https://github.com/BrandonG2001/tack/compare/v1.0.0-rc.1...HEAD
+[Unreleased]: https://github.com/BrandonG2001/tack/compare/v1.0.0-rc.2...HEAD
+[1.0.0-rc.2]: https://github.com/BrandonG2001/tack/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/BrandonG2001/tack/compare/v0.3.0...v1.0.0-rc.1
 [0.3.0]: https://github.com/BrandonG2001/tack/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/BrandonG2001/tack/releases/tag/v0.2.0
